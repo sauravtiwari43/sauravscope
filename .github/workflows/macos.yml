@@ -18,9 +18,9 @@ on:
 permissions:
   contents: read
 
-# A tag on the same commit replaces the run for the branch.
+# A new push replaces the unfinished run for the same branch or tag.
 concurrency:
-  group: macos-${{ github.sha }}
+  group: macos-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
