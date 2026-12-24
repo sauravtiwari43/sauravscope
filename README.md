@@ -150,3 +150,7 @@ Known limits: extra data streams and the file system's own records are not count
 | `assets/make_icon_font.py` | Draws the icons used where Windows' icon font is missing |
 
 The interface uses [egui](https://github.com/emilk/egui): pure Rust, drawn on the GPU, with full control of every frame, which suits thousands of moving blocks. Preferences are stored in `%APPDATA%\SauravScope\settings.txt`, or `~/Library/Application Support/SauravScope/settings.txt` on a Mac.
+
+## License
+
+SauravScope, including the Android app, is free to use, change and share under the [MIT License](LICENSE). The libraries it includes keep their own licences, listed in `THIRD-PARTY-LICENSES.txt`.

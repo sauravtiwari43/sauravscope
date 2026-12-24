@@ -82,3 +82,7 @@ Google Play allows all files access only for some kinds of app and asks for a de
 | `ui/` | Screens and the animated map |
 
 Libraries and licences are in `app/src/main/assets/THIRD-PARTY-LICENSES.txt`, which is also inside the APK.
+
+## License
+
+[MIT](../LICENSE), like the rest of SauravScope.
