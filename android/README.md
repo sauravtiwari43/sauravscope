@@ -60,7 +60,7 @@ gradlew testDebugUnitTest assembleRelease
 
 The APK is at `app/build/outputs/apk/release/app-release.apk`.
 
-To sign with your own release key, create `keystore.properties` next to this file. It is ignored by git; never publish it or the key.
+To sign with your own release key, create `keystore.properties` next to this file. It is ignored by git; never publish it or the key. To keep it elsewhere, add `-PsigningFile=<path>` to the build command.
 
 ```
 file=C:/path/to/release.jks

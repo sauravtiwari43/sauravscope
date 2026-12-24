@@ -5,9 +5,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Optional: keystore.properties with file, password and alias of your release key.
+// Optional: a file with file, password and alias of your release key. It can live
+// anywhere; name it with -PsigningFile=<path>.
+val signingFile = providers.gradleProperty("signingFile").getOrElse("keystore.properties")
 val releaseKey = Properties().apply {
-    rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use(::load)
+    rootProject.file(signingFile).takeIf { it.exists() }?.inputStream()?.use(::load)
 }
 
 android {
