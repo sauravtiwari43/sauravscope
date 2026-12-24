@@ -1,3 +1,6 @@
+It also includes the fonts Inter, Roboto, Open Sans, Poppins and Montserrat, under the SIL Open Font License 1.1.
+Their licences are the *-OFL.txt files next to this one inside the APK.
+
 SauravScope for Android includes these libraries, all under the Apache License 2.0.
 
 androidx.activity:activity 1.9.1

@@ -10,7 +10,11 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sauravtiwari.sauravscope.core.*
+import com.sauravtiwari.sauravscope.ui.Choice
+import com.sauravtiwari.sauravscope.ui.Face
 import com.sauravtiwari.sauravscope.ui.Frame
+import com.sauravtiwari.sauravscope.ui.FrameStyle
+import com.sauravtiwari.sauravscope.ui.Skin
 import com.sauravtiwari.sauravscope.ui.makeFrame
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,6 +45,41 @@ class Session(val place: Place, val tree: Tree, val scanner: Scanner, val filesN
     val historyKey get() = place.dir.path + if (appsNode != null) "+apps" else ""
 }
 
+/** Prepares a scan. Whole phones include installed apps, if Android lets us see them. */
+fun openSession(app: android.content.Context, place: Place): Session {
+    val withApps = place.whole && place.volume.primary && Storage.hasUsageAccess(app)
+    val path = place.dir.path
+    val tree = if (withApps) Tree(place.name, "", Flag.DIR or Flag.VIRTUAL) else Tree(place.name, path)
+    var files = ROOT
+    if (withApps) files = tree.append(ROOT, listOf(Entry("Files", Flag.DIR, key = path), Entry("Apps", Flag.DIR or Flag.VIRTUAL, key = "")))
+    val bin = place.volume.dir.path + "/" + Bin.NAME
+    return Session(place, tree, Scanner(tree, listOf(files to path), AndroidLister, { it == bin }), files, if (withApps) files + 1 else null)
+}
+
+/** Runs the scan to its end. Not on the main thread. */
+fun Session.finish(app: android.content.Context) {
+    scanner.start().await()
+    if (appsNode == null || scanner.cancelled) return
+    // What Android counts as app data but the scan has already listed as files.
+    val shared = HashMap<String, Long>()
+    tree.read {
+        val android = tree.kids(filesNode).firstOrNull { tree.name(it) == "Android" } ?: return@read
+        for (group in tree.kids(android)) for (k in tree.kids(group)) shared.merge(tree.name(k), tree.alloc[k], Long::plus)
+    }
+    val entries = Storage.apps(app, appSizes) { shared[it] ?: 0L }
+    tree.write { tree.append(appsNode, entries) }
+}
+
+/** Where a check for updates stands. */
+sealed interface Updating {
+    data object Checking : Updating
+    data object Newest : Updating
+    class Ready(val release: Release) : Updating
+    class Loading(val release: Release, val done: Float) : Updating
+    data object Installing : Updating
+    class Failed(val why: String) : Updating
+}
+
 class BinRow(val bin: Bin, val item: Bin.Item, val bytes: Long)
 
 class Notice(val text: String, val undo: (() -> Unit)? = null)
@@ -67,6 +106,31 @@ class Model(app: Application) : AndroidViewModel(app) {
 
     var theme by mutableStateOf(Theme.entries.getOrElse(prefs.getInt("theme", 0)) { Theme.SYSTEM }); private set
     var metric by mutableStateOf(Metric.entries.getOrElse(prefs.getInt("metric", 0)) { Metric.ON_DISK }); private set
+
+    var look by mutableStateOf(
+        Choice(
+            Skin.entries.find { it.name == prefs.getString("skin", null) } ?: Skin.CLASSIC,
+            prefs.getInt("tint", 0), prefs.getFloat("clear", 0.5f), prefs.getBoolean("distinct", false),
+        ),
+    ); private set
+    var face by mutableStateOf(Face.entries.find { it.name == prefs.getString("face", null) } ?: Face.SYSTEM); private set
+    var type by mutableStateOf(face.load(app.assets)); private set
+    var by by mutableStateOf(By.entries.getOrElse(prefs.getInt("by", 0)) { By.TYPE }); private set
+    var detail by mutableIntStateOf(prefs.getInt("detail", DETAIL).coerceIn(0, DETAILS - 1)); private set
+    var showPictures by mutableStateOf(prefs.getBoolean("pictures", false)); private set
+    val pictures = Pictures(viewModelScope)
+    var watching by mutableStateOf(prefs.getBoolean("watch", false)); private set
+
+    var finding by mutableStateOf(false)
+    /** Grows when the app is opened for something, so whatever covers it can go away. */
+    var called by mutableIntStateOf(0)
+    var names by mutableStateOf<Names?>(null); private set
+    var listing by mutableStateOf(false); private set
+    /** Paths moved away since the list of names was made. */
+    var gone by mutableStateOf(emptySet<String>()); private set
+
+    var updating by mutableStateOf<Updating?>(null); private set
+    private var update: Job? = null
 
     var tool by mutableStateOf<Tool?>(null); private set
     var ticked by mutableStateOf(emptySet<Int>())
@@ -105,6 +169,16 @@ class Model(app: Application) : AndroidViewModel(app) {
     fun useTheme(t: Theme) { theme = t; prefs.edit().putInt("theme", t.ordinal).apply() }
     fun useMetric(m: Metric) { metric = m; prefs.edit().putInt("metric", m.ordinal).apply(); wake.trySend(Unit) }
 
+    fun useLook(l: Choice) {
+        look = l
+        prefs.edit().putString("skin", l.skin.name).putInt("tint", l.tint).putFloat("clear", l.clear).putBoolean("distinct", l.distinct).apply()
+    }
+    fun useFace(f: Face) { face = f; type = f.load(getApplication<Application>().assets); prefs.edit().putString("face", f.name).apply(); wake.trySend(Unit) }
+    fun useBy(b: By) { by = b; prefs.edit().putInt("by", b.ordinal).apply(); wake.trySend(Unit) }
+    fun useDetail(d: Int) { detail = d.coerceIn(0, DETAILS - 1); prefs.edit().putInt("detail", detail).apply(); wake.trySend(Unit) }
+    fun usePictures(on: Boolean) { showPictures = on; if (!on) pictures.clear(); prefs.edit().putBoolean("pictures", on).apply(); wake.trySend(Unit) }
+    fun useWatch(on: Boolean) { watching = on; prefs.edit().putBoolean("watch", on).apply(); WatchJob.set(getApplication(), on) }
+
     fun setArea(w: Float, h: Float, dp: Float) {
         if (area.w == w && area.h == h && density == dp) return
         area = Box(0f, 0f, w, h)
@@ -121,24 +195,15 @@ class Model(app: Application) : AndroidViewModel(app) {
     // ---- scanning ----
 
     /** [keep] lists folder names to return to once they have been found again. */
-    fun scan(place: Place, keep: List<String> = emptyList()) {
+    fun scan(place: Place, keep: List<String> = emptyList(), then: (() -> Unit)? = null) {
         close(keep.isNotEmpty())
         val app = getApplication<Application>()
-        val withApps = place.whole && place.volume.primary && Storage.hasUsageAccess(app)
-        val path = place.dir.path
-        val tree = if (withApps) Tree(place.name, "", Flag.DIR or Flag.VIRTUAL) else Tree(place.name, path)
-        var files = ROOT
-        if (withApps) {
-            files = tree.append(ROOT, listOf(Entry("Files", Flag.DIR, key = path), Entry("Apps", Flag.DIR or Flag.VIRTUAL, key = "")))
-        }
-        val bin = place.volume.dir.path + "/" + Bin.NAME
-        val scanner = Scanner(tree, listOf(files to path), AndroidLister, { it == bin })
-        val s = Session(place, tree, scanner, files, if (withApps) files + 1 else null)
+        val s = openSession(app, place)
+        val tree = s.tree
         session = s
         scanning = true
         thread(name = "scan-finish", isDaemon = true) {
-            scanner.start().await()
-            if (s.appsNode != null && !scanner.cancelled) addApps(app, s)
+            s.finish(app)
             s.done = true
         }
         ticker = viewModelScope.launch {
@@ -153,19 +218,8 @@ class Model(app: Application) : AndroidViewModel(app) {
             }
             scanning = false
             saveScan(s)
+            then?.invoke()
         }
-    }
-
-    private fun addApps(app: Application, s: Session) {
-        val t = s.tree
-        // What Android counts as app data but the scan has already listed as files.
-        val shared = HashMap<String, Long>()
-        t.read {
-            val android = t.kids(s.filesNode).firstOrNull { t.name(it) == "Android" } ?: return@read
-            for (group in t.kids(android)) for (k in t.kids(group)) shared.merge(t.name(k), t.alloc[k], Long::plus)
-        }
-        val entries = Storage.apps(app, s.appSizes) { shared[it] ?: 0L }
-        t.write { t.append(s.appsNode!!, entries) }
     }
 
     fun rescan() {
@@ -185,6 +239,7 @@ class Model(app: Application) : AndroidViewModel(app) {
         scanning = false
         frame = null
         analysis = null
+        pictures.clear()
         view = ROOT
         selected = null
         closeTool()
@@ -197,9 +252,10 @@ class Model(app: Application) : AndroidViewModel(app) {
         val s = session ?: return
         val v = view; val f = filter; val m = metric; val a = area; val d = density
         val now = now()
+        val b = by; val step = detail; val face = type; val pics = showPictures
         val (an, fr) = withContext(Dispatchers.Default) {
-            val an = analyse(s.tree, f, v, m, now)
-            an to if (a.w > 0) makeFrame(s.tree, v, a, m, an.weights, d) else null
+            val an = analyse(s.tree, f, v, m, now, b)
+            an to if (a.w > 0) makeFrame(s.tree, v, a, an.weights, d, FrameStyle(m, b, an.mains, step, face, pics, now)) else null
         }
         // A newer request is already waiting if anything changed meanwhile.
         if (s !== session || v != view) return
@@ -457,6 +513,144 @@ class Model(app: Application) : AndroidViewModel(app) {
             loadBin()
         }
     }
+
+    /** Deletes an item for good, after the person was asked. */
+    fun eraseNow(node: Int) {
+        val s = session ?: return
+        val (path, name) = s.tree.read { s.tree.path(node) to s.tree.name(node) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { Bin(s.place.volume.dir).eraseNow(File(path)); rescanMedia(File(path)) }
+                withContext(Dispatchers.Default) { s.tree.write { s.tree.remove(node) } }
+                if (selected == node) selected = null
+                if (s === session && s.tree.read { s.tree.isWithin(view, node) }) go(s.tree.read { s.tree.parent[node] })
+                notice = Notice("Deleted “$name” for good")
+                volumes = Storage.volumes(getApplication())
+            } catch (e: IOException) {
+                notice = Notice("“$name” was not deleted completely. ${e.message}")
+                if (s === session && !scanning) rescan()
+            }
+            refresh()
+        }
+    }
+
+    // ---- finding files ----
+
+    private val namesFile get() = File(getApplication<Application>().cacheDir, "names")
+
+    /** Gets the list of names ready: the saved one at once, and a fresh one if it is old. */
+    fun prepareNames() {
+        if (listing || !fileAccess) return
+        listing = true
+        viewModelScope.launch {
+            val old = names ?: withContext(Dispatchers.IO) { Names.load(namesFile) }
+            names = old
+            if (old == null || now() - old.time > 600 || gone.isNotEmpty()) {
+                val places = volumes.map { Place(it.name, it.dir, it) }
+                val fresh = withContext(Dispatchers.IO) {
+                    val out = Names(now())
+                    for (p in places) {
+                        val t = Tree(p.name, p.dir.path)
+                        val bin = p.dir.path + "/" + Bin.NAME
+                        Scanner(t, listOf(ROOT to p.dir.path), AndroidLister, { it == bin }).start().await()
+                        out.add(t)
+                    }
+                    // Without the file, the next search only starts more slowly.
+                    try { out.save(namesFile) } catch (_: IOException) { }
+                    out
+                }
+                gone = emptySet()
+                names = fresh
+            }
+            listing = false
+        }
+    }
+
+    private fun volumeOf(path: String) = volumes.filter { path.startsWith(it.dir.path + "/") }.maxByOrNull { it.dir.path.length }
+
+    fun canBin(path: String): Boolean = volumeOf(path)?.let { !Bin.isProtected(File(path).relativeTo(it.dir).path) } ?: false
+
+    fun moveToBin(path: String) = change(path) { bin, f ->
+        val item = bin.put(f)
+        Notice("Moved “${f.name}” to the bin") {
+            viewModelScope.launch {
+                notice = try {
+                    val back = withContext(Dispatchers.IO) { bin.restore(item).also(::rescanMedia) }
+                    gone = gone - path
+                    Notice("Put “${back.name}” back")
+                } catch (e: IOException) { Notice("Could not put it back. ${e.message}") }
+                loadBin()
+            }
+        }
+    }
+
+    fun eraseNow(path: String) = change(path) { bin, f -> bin.eraseNow(f); Notice("Deleted “${f.name}” for good") }
+
+    private fun change(path: String, act: (Bin, File) -> Notice) {
+        val v = volumeOf(path) ?: return
+        val f = File(path)
+        viewModelScope.launch {
+            notice = try {
+                val said = withContext(Dispatchers.IO) { act(Bin(v.dir), f).also { rescanMedia(f) } }
+                gone = gone + path
+                said
+            } catch (e: IOException) { Notice("“${f.name}” is still there. ${e.message}") }
+            loadBin()
+        }
+    }
+
+    /** Opens the map of the folder around an item, with the item selected. */
+    fun showOnMap(path: String) {
+        val v = volumeOf(path) ?: return
+        val dir = File(path).parentFile ?: return
+        finding = false
+        scan(Place(if (dir == v.dir) v.name else dir.name, dir, v)) {
+            val t = session?.tree ?: return@scan
+            selected = t.read { t.kids(ROOT).firstOrNull { t.path(it) == path } }
+        }
+    }
+
+    /** From a low-space warning: scans that volume and shows what changed. */
+    fun showChanges(volume: String) {
+        val v = volumes.find { it.dir.path == volume } ?: return
+        finding = false
+        scan(Place(v.name, v.dir, v)) { openTool(Tool.CHANGES) }
+    }
+
+    // ---- updates ----
+
+    fun checkForUpdate() {
+        if (updating is Updating.Loading) return
+        updating = Updating.Checking
+        update = viewModelScope.launch {
+            updating = try {
+                val r = withContext(Dispatchers.IO) { Updater.latest() }
+                if (isNewer(r.version, BuildConfig.VERSION_NAME)) Updating.Ready(r) else Updating.Newest
+            } catch (e: IOException) {
+                Updating.Failed(if (e is java.net.UnknownHostException) "There is no internet connection." else "${e.message}")
+            }
+        }
+    }
+
+    fun installUpdate(r: Release) {
+        updating = Updating.Loading(r, 0f)
+        update = viewModelScope.launch {
+            val app = getApplication<Application>()
+            val job = coroutineContext[Job]
+            var shown = 0f
+            updating = try {
+                val file = withContext(Dispatchers.IO) {
+                    Updater.download(app, r, { job?.isCancelled == true }) { p ->
+                        if (p - shown > 0.01f || p >= 1f) { shown = p; viewModelScope.launch { if (updating is Updating.Loading) updating = Updating.Loading(r, p) } }
+                    }
+                }
+                withContext(Dispatchers.IO) { Updater.install(app, file) { updating = Updating.Failed(it) } }
+                Updating.Installing
+            } catch (e: IOException) { Updating.Failed("${e.message}") }
+        }
+    }
+
+    fun closeUpdate() { update?.cancel(); updating = null }
 
     fun restore(row: BinRow) = viewModelScope.launch {
         notice = try {

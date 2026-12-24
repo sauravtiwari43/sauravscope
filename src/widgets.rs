@@ -38,6 +38,12 @@ pub mod glyph {
     pub const BROOM: &str = "\u{EA99}";
     pub const HISTORY: &str = "\u{E81C}";
     pub const SAVE: &str = "\u{E74E}";
+    pub const DOWNLOAD: &str = "\u{E896}";
+    pub const FILE: &str = "\u{E8A5}";
+    pub const LESS: &str = "\u{E949}";
+    pub const MORE: &str = "\u{E948}";
+    pub const TERMINAL: &str = "\u{E756}";
+    pub const INFO: &str = "\u{E946}";
 }
 
 /// One line of text, cut with an ellipsis at `width`.
@@ -61,7 +67,7 @@ pub fn icon_button_on(ui: &mut Ui, glyph: &str, label: &str, enabled: bool, on: 
     let (rect, r) = ui.allocate_exact_size(vec2(32.0, 32.0), sense);
     r.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     let t = ui.ctx().animate_bool(r.id, enabled && (r.hovered() || r.has_focus()));
-    let base = if on { c.raised } else { c.panel };
+    let base = if on { c.raised } else { Color32::TRANSPARENT };
     ui.painter().rect_filled(rect, 6, theme::mix(base, c.raised_hover, t));
     let ink = if enabled { c.text } else { theme::mix(c.panel, c.dim, 0.45) };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, theme::icon(15.0), ink);
@@ -106,6 +112,15 @@ pub fn menu_item(ui: &mut Ui, glyph: &str, text: &str, keys: &str, enabled: bool
         ui.close();
     }
     r.clicked()
+}
+
+/// A shortcut in the words of this system.
+pub fn keys(shortcut: &str) -> String {
+    if cfg!(target_os = "macos") { shortcut.replace("Alt", "Option") } else { shortcut.to_owned() }
+}
+
+pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(22)).corner_radius(12)
 }
 
 /// Horizontal bar made of parts, with a surface-coloured gap between them.

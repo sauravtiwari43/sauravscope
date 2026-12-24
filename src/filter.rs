@@ -33,7 +33,19 @@ pub struct Filter {
 /// More words than this in one query are reported as problems.
 pub const MAX_TERMS: usize = 16;
 
+impl Term {
+    /// The plain word to look for, if it is one.
+    pub fn word(&self) -> Option<&str> {
+        (!self.glob && !self.exclude).then_some(&self.pattern)
+    }
+}
+
 impl Filter {
+    /// Whether only files can match, going by more than their names.
+    pub fn is_about_files(&self) -> bool {
+        *self != Filter { terms: self.terms.clone(), problems: self.problems.clone(), ..Filter::default() }
+    }
+
     pub fn parse(query: &str) -> Filter {
         let mut f = Filter::default();
         for token in tokens(query) {
@@ -131,8 +143,13 @@ impl Filter {
 
     /// Everything except the name terms. `size` is in the shown metric.
     pub fn matches_file(&self, n: &Node, ext: &str, size: u64, now: u32) -> bool {
+        self.matches(n.cat, ext, n.flags, n.mtime, size, now)
+    }
+
+    /// The same, for a file known by its facts alone.
+    pub fn matches(&self, cat: Category, ext: &str, flags: u16, mtime: u32, size: u64, now: u32) -> bool {
         if (!self.exts.is_empty() || self.cats != 0)
-            && !(self.exts.iter().any(|e| e == ext) || self.cats >> n.cat as u16 & 1 == 1)
+            && !(self.exts.iter().any(|e| e == ext) || self.cats >> cat as u16 & 1 == 1)
         {
             return false;
         }
@@ -143,15 +160,15 @@ impl Filter {
             return false;
         }
         if let Some(online) = self.online
-            && n.has(flag::ONLINE) != online
+            && (flags & flag::ONLINE != 0) != online
         {
             return false;
         }
         if self.older.is_some() || self.newer.is_some() {
-            if n.mtime == 0 {
+            if mtime == 0 {
                 return false;
             }
-            let age = now.saturating_sub(n.mtime) as u64;
+            let age = now.saturating_sub(mtime) as u64;
             if self.older.is_some_and(|a| age < a) || self.newer.is_some_and(|a| age > a) {
                 return false;
             }

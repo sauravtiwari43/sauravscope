@@ -2,6 +2,12 @@ package com.sauravtiwari.sauravscope.core
 
 import java.io.File
 import java.io.IOException
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
 
 /**
@@ -58,6 +64,17 @@ class Bin(private val volume: File) {
 
     /** Deletes binned items for good. */
     fun erase(items: List<Item>): Boolean = items.map { File(dir, it.id).deleteRecursively() }.all { it }
+
+    /** Deletes a file or folder for good, without going through the bin. Links are removed, not followed. */
+    fun eraseNow(file: File) {
+        val inside = file.absolutePath.startsWith(volume.absolutePath + File.separator)
+        if (!inside || isProtected(file.relativeTo(volume).invariantSeparatorsPath)) throw IOException("Android needs this item.")
+        if (!Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) throw IOException("It is no longer there.")
+        Files.walkFileTree(file.toPath(), object : SimpleFileVisitor<Path>() {
+            override fun visitFile(p: Path, a: BasicFileAttributes): FileVisitResult { Files.delete(p); return FileVisitResult.CONTINUE }
+            override fun postVisitDirectory(p: Path, e: IOException?): FileVisitResult { e?.let { throw it }; Files.delete(p); return FileVisitResult.CONTINUE }
+        })
+    }
 
     companion object {
         const val NAME = ".SauravScopeBin"

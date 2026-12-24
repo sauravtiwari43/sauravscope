@@ -84,3 +84,42 @@ fn labels_and_errors_read_well() {
     assert_eq!(os::error_text(2), "No such file or directory");
     os::prefers_reduced_motion();
 }
+
+#[test]
+fn erased_for_good_but_never_what_the_system_needs() {
+    let dir = std::env::temp_dir().join(format!("sauravscope-erase-{}", std::process::id()));
+    fs::create_dir_all(dir.join("inside")).unwrap();
+    fs::write(dir.join("inside/a.txt"), "x").unwrap();
+    // A link inside must go without touching what it points to.
+    let kept = dir.with_extension("kept");
+    fs::write(&kept, "x").unwrap();
+    std::os::unix::fs::symlink(&kept, dir.join("link")).unwrap();
+    let erase = |p: &std::path::Path| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        os::erase(p.to_string_lossy().into_owned(), move |r| tx.send(r).unwrap());
+        rx.recv().unwrap()
+    };
+    erase(&dir).unwrap();
+    assert!(!dir.exists() && kept.exists());
+    assert!(erase(&dir).is_err(), "already gone");
+    fs::remove_file(&kept).unwrap();
+}
+
+#[test]
+fn small_picture_of_an_image() {
+    let image = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icon-mac.png");
+    let (w, h, px) = os::picture(image, 256).unwrap();
+    assert!(w.max(h) == 256 && px.len() == w * h * 4, "{w} x {h}");
+    let middle = &px[(h / 2 * w + w / 2) * 4..][..4];
+    assert_eq!(middle[3], 255);
+    assert!(px[..4].iter().all(|&v| v == 0), "corners are see-through: {:?}", &px[..4]);
+    assert!(os::picture(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"), 256).is_none());
+}
+
+#[test]
+fn only_one_copy_holds_a_name() {
+    let name = format!("test-{}.lock", std::process::id());
+    assert!(os::claim(&name).is_ok());
+    assert_eq!(os::claim(&name), Err(std::process::id() as i32));
+    fs::remove_file(os::cache_dir().unwrap().join(name)).unwrap();
+}

@@ -1,8 +1,8 @@
 //! Start screen: pick a drive, a recent folder, or any folder.
 
 use crate::theme::{self, Colors, mix};
-use crate::widgets::{elided, glyph, primary_button, stacked_bar};
-use eframe::egui::{self, Align2, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
+use crate::widgets::{elided, glyph, plain_button, primary_button, stacked_bar};
+use eframe::egui::{self, Align2, Color32, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use sauravscope::category::Category;
 use sauravscope::format;
 use sauravscope::os::{Drive, DriveKind};
@@ -11,6 +11,8 @@ use std::path::MAIN_SEPARATOR;
 pub enum Pick {
     Path(String),
     Browse,
+    /// Look for a file by name on every drive.
+    Search,
 }
 
 pub fn show(ui: &mut Ui, drives: Option<&[Drive]>, recent: &[String]) -> Option<Pick> {
@@ -66,6 +68,11 @@ pub fn show(ui: &mut Ui, drives: Option<&[Drive]>, recent: &[String]) -> Option<
                         pick = Some(Pick::Browse);
                     }
                     ui.label(egui::RichText::new("or drop one anywhere in this window").color(c.dim));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if plain_button(ui, "Search every file by name").clicked() {
+                            pick = Some(Pick::Search);
+                        }
+                    });
                 });
 
                 if !recent.is_empty() {
@@ -99,7 +106,7 @@ fn drive_card(ui: &mut Ui, d: &Drive, width: f32) -> bool {
     r.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Scan {label} ({letter})")));
     let t = ui.ctx().animate_bool(r.id, r.hovered() || r.has_focus());
     let p = ui.painter();
-    p.rect_filled(rect, 12, mix(c.panel, c.raised, t));
+    p.rect_filled(rect, 12, mix(Color32::TRANSPARENT, c.raised, t));
     p.rect_stroke(rect, 12, egui::Stroke::new(1.0, mix(c.line, c.dim, t * 0.6)), egui::StrokeKind::Inside);
     let inner = rect.shrink(16.0);
     let icon = match d.kind {

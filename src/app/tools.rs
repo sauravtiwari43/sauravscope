@@ -54,6 +54,14 @@ impl Drop for Tools {
 }
 
 impl Tools {
+    /// Forgets the duplicates found so far.
+    pub fn search_again(&mut self) {
+        if let Some(p) = self.search.take() {
+            p.cancel.store(true, Relaxed);
+        }
+        self.found = None;
+    }
+
     pub fn forget_history(&mut self) {
         // The current scan is then remembered afresh.
         self.saved = None;
@@ -71,9 +79,7 @@ pub(super) enum Answer {
     Moved(Vec<(NodeId, String, Result<(), String>)>),
 }
 
-pub(super) fn history_dir() -> Option<PathBuf> {
-    Some(os::settings_dir()?.join("history"))
-}
+pub(super) use sauravscope::watch::history_dir;
 
 impl App {
     fn in_background(&self, ctx: &Context, work: impl FnOnce() -> Answer + Send + 'static) {
@@ -323,6 +329,9 @@ impl App {
                 self.open_page(&ctx, Page::Changes);
             }
             ui.separator();
+            if menu_item(ui, glyph::SEARCH, "Search every file on this computer", "", true) {
+                background::launch(&["--search"]);
+            }
             if menu_item(ui, glyph::SAVE, "Save as spreadsheet", &format!("{MOD}+S"), done) {
                 self.export(&ctx);
             }
@@ -582,7 +591,7 @@ impl App {
                     act = Some(Act::Go(n));
                 }
                 r.on_hover_text(t.path(n)).context_menu(|ui| {
-                    if let Some(a) = item_menu(ui, t, n) {
+                    if let Some(a) = item_menu(ui, t, n, true) {
                         act = Some(a);
                     }
                 });
@@ -660,7 +669,7 @@ impl App {
                     act = Some(Act::Select(node));
                 }
                 r.on_hover_text(t.path(node)).context_menu(|ui| {
-                    if let Some(a) = item_menu(ui, t, node) {
+                    if let Some(a) = item_menu(ui, t, node, true) {
                         act = Some(a);
                     }
                 });

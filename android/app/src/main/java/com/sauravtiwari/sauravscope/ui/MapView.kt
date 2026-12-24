@@ -1,8 +1,11 @@
 package com.sauravtiwari.sauravscope.ui
 
 import android.graphics.Paint
-import android.graphics.Typeface
 import android.text.TextPaint
+import android.graphics.Canvas as Native
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Shader
 import android.text.TextUtils
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
@@ -11,7 +14,23 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box as Stack
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.dp
+import com.sauravtiwari.sauravscope.Picture
+import com.sauravtiwari.sauravscope.Pictures
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -32,24 +51,29 @@ class Frame(
     val chain: List<Int>,
     val area: Box,
     val tiles: List<Tile>,
-    val cats: IntArray,
+    /** Colour group per tile; -1 for the plain look of a folder. */
+    val slots: IntArray,
+    val by: By,
+    val type: Type,
+    /** Files to show as pictures. */
+    val pictures: Array<String?>,
     val titles: Array<String?>,
     val notes: Array<String?>,
 )
 
 private const val PAD = 5f
 
-private fun titlePaint(dp: Float, scale: Float) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-    textSize = 12 * dp * scale
-    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-}
-private fun notePaint(dp: Float, scale: Float) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 11 * dp * scale }
+private fun titlePaint(dp: Float, type: Type) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 12 * dp; typeface = type.bold }
+private fun notePaint(dp: Float, type: Type) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 11 * dp; typeface = type.normal }
+
+/** What a layout depends on besides the tree. */
+class FrameStyle(val metric: Metric, val by: By, val mains: List<Int>, val detail: Int, val type: Type, val pictures: Boolean, val now: Int)
 
 /** Runs off the main thread. Labels are shortened once here, not on every frame. */
-fun makeFrame(tree: Tree, view: Int, area: Box, metric: Metric, weights: LongArray?, dp: Float): Frame = tree.read {
-    val tiles = layout(tree, view, area, metric, weights, LayoutStyle(dp))
-    val title = titlePaint(dp, 1f)
-    val note = notePaint(dp, 1f)
+fun makeFrame(tree: Tree, view: Int, area: Box, weights: LongArray?, dp: Float, s: FrameStyle): Frame = tree.read {
+    val tiles = layout(tree, view, area, s.metric, weights, LayoutStyle(dp, s.detail))
+    val title = titlePaint(dp, s.type)
+    val note = notePaint(dp, s.type)
     val titles = arrayOfNulls<String>(tiles.size)
     val notes = arrayOfNulls<String>(tiles.size)
     fun fit(s: String, p: TextPaint, w: Float) = TextUtils.ellipsize(s, p, w, TextUtils.TruncateAt.END).toString().takeIf { it.length > 1 }
@@ -67,7 +91,21 @@ fun makeFrame(tree: Tree, view: Int, area: Box, metric: Metric, weights: LongArr
             if (t.box.h > 36 * dp && note.measureText(size) <= w) notes[i] = size
         }
     }
-    Frame(tree, view, tree.chain(view), area, tiles, IntArray(tiles.size) { tree.category(tiles[it].node).ordinal }, titles, notes)
+    val slots = IntArray(tiles.size) {
+        val t = tiles[it]
+        when {
+            t.kind == Kind.FILE -> paintSlot(tree, s.by, view, s.mains, t.node, s.now)
+            t.kind != Kind.CLOSED || minOf(t.box.w, t.box.h) < 9 * dp -> -1
+            s.by == By.FOLDER -> paintSlot(tree, s.by, view, s.mains, t.node, s.now)
+            else -> mainSlot(tree, s.by, t.node, s.metric, s.now)
+        }
+    }
+    val pictures = Array(tiles.size) {
+        val t = tiles[it]
+        val shown = s.pictures && t.kind == Kind.FILE && minOf(t.box.w, t.box.h) >= 36 * dp && tree.category(t.node) == Category.IMAGE
+        if (shown) tree.path(t.node) else null
+    }
+    Frame(tree, view, tree.chain(view), area, tiles, slots, s.by, s.type, pictures, titles, notes)
 }
 
 private class Layer(val frame: Frame, val from: Array<Box>, val to: Array<Box>) {
@@ -132,6 +170,7 @@ private class Stage {
 @Composable
 fun MapView(
     frame: Frame?,
+    pictures: Pictures,
     selected: Int?,
     label: String,
     onSize: (Float, Float, Float) -> Unit,
@@ -144,10 +183,14 @@ fun MapView(
     val density = LocalDensity.current
     val dp = density.density
     val stage = remember { Stage() }
-    val fill = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val brush = remember(c, dp) { Brush(c, dp) }
+    /** The block under a finger that is held down and moved around. */
+    var held by remember { mutableStateOf<Int?>(null) }
     val outline = remember(dp) { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3 * dp } }
-    val title = remember(dp) { titlePaint(dp, 1f) }
-    val note = remember(dp) { notePaint(dp, 1f) }
+    val type = LocalType.current
+    val title = remember(dp, type) { titlePaint(dp, type) }
+    val note = remember(dp, type) { notePaint(dp, type) }
+    val feel = LocalHapticFeedback.current
     val current by rememberUpdatedState(frame)
     val chosen by rememberUpdatedState(selected)
     val select by rememberUpdatedState(onSelect)
@@ -167,8 +210,11 @@ fun MapView(
         it.depth == 0 && it.box.has(p.x, p.y) && it.kind != Kind.FILE && it.kind != Kind.REST
     }?.node
 
+    fun hit(p: Offset) = current?.let { f -> f.tiles.lastOrNull { it.box.has(p.x, p.y) }?.node?.takeIf { it != f.view } }
+
+    Stack(modifier) {
     Canvas(
-        modifier.semantics { contentDescription = label }
+        Modifier.fillMaxSize().semantics { contentDescription = label }
             .pointerInput(Unit) {
                 detectTapGestures { p ->
                     val f = current ?: return@detectTapGestures
@@ -179,6 +225,14 @@ fun MapView(
                     val folder = if (hit.kind == Kind.FILE) f.tree.read { f.tree.parent[node] } else node
                     if (folder != f.view) enter(folder)
                 }
+            }
+            .pointerInput(Unit) {
+                // Hold, then move: the path under the finger lights up. Letting go selects.
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { held = hit(it); feel.performHapticFeedback(HapticFeedbackType.LongPress) },
+                    onDragEnd = { held?.let(select); held = null },
+                    onDragCancel = { held = null },
+                ) { e, _ -> held = hit(e.position) }
             }
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -202,6 +256,8 @@ fun MapView(
             },
     ) {
         onSize(size.width, size.height, dp)
+        // Draws again when a picture arrives.
+        pictures.arrived
         val top = stage.top ?: return@Canvas
         val t = stage.t
         drawIntoCanvas { canvas ->
@@ -211,21 +267,28 @@ fun MapView(
                 f.tiles.forEachIndexed { i, tile ->
                     val b = layer.box(i, t)
                     if (b.r < 0 || b.b < 0 || b.l > size.width || b.t > size.height || b.w <= 0 || b.h <= 0) return@forEachIndexed
-                    val paper = when (tile.kind) {
-                        Kind.FILE -> c.of(Category.entries[f.cats[i]])
-                        Kind.CLOSED, Kind.REST -> c.folder(tile.depth + 2)
-                        else -> c.folder(tile.depth)
-                    }
-                    fill.color = paper.toArgb()
                     val r = minOf(4 * dp, b.w / 4, b.h / 4)
-                    g.drawRoundRect(b.l, b.t, b.r, b.b, r, r, fill)
+                    val slot = f.slots[i]
+                    val picture = f.pictures[i]?.let(pictures::get)
+                    when {
+                        picture != null -> brush.picture(g, b, r, picture)
+                        slot >= 0 -> brush.block(g, b, r, f.by, slot)
+                        else -> brush.folder(g, b, r, if (tile.kind == Kind.CLOSED || tile.kind == Kind.REST) tile.depth + 2 else tile.depth)
+                    }
                     val name = f.titles[i] ?: return@forEachIndexed
                     if (b.w < 20 * dp || b.h < 16 * dp) return@forEachIndexed
-                    val ink = if (tile.kind == Kind.FILE) c.inkOn(paper) else c.text
+                    if (picture != null) {
+                        if (b.h < 64 * dp) return@forEachIndexed
+                        brush.band(g, b, r)
+                        title.color = android.graphics.Color.WHITE
+                        g.drawText(name, b.l + PAD * dp, b.b - 6 * dp, title)
+                        return@forEachIndexed
+                    }
+                    val ink = if (slot >= 0) brush.ink(f.by, slot) else c.text
                     val moving = t < 1f
                     if (moving) { g.save(); g.clipRect(b.l, b.t, b.r, b.b) }
                     title.color = ink.toArgb()
-                    note.color = (if (tile.kind == Kind.FILE) ink.copy(alpha = 0.85f) else c.dim).toArgb()
+                    note.color = (if (slot >= 0) ink.copy(alpha = 0.88f) else c.dim).toArgb()
                     g.drawText(name, b.l + PAD * dp, b.t + 14 * dp, title)
                     f.notes[i]?.let {
                         if (tile.kind == Kind.FOLDER) g.drawText(it, b.r - PAD * dp - note.measureText(it), b.t + 14 * dp, note)
@@ -239,9 +302,19 @@ fun MapView(
             if (fading) g.saveLayerAlpha(0f, 0f, size.width, size.height, (t * 255).toInt())
             draw(top, t)
             if (fading) g.restore()
-            if (selected != null) {
-                val i = top.frame.tiles.indexOfFirst { it.node == selected && it.kind != Kind.REST }
+            val marked = held ?: selected
+            if (marked != null) {
+                val i = top.frame.tiles.indexOfFirst { it.node == marked && it.kind != Kind.REST }
                 if (i >= 0) {
+                    // The folders around it, fainter the further out they are.
+                    var up = top.frame.tiles[i].parent
+                    var strength = 0.75f
+                    while (up >= 0) {
+                        val b = top.box(up, t)
+                        brush.trail(g, b, minOf(4 * dp, b.w / 4, b.h / 4), strength)
+                        strength = maxOf(0.3f, strength - 0.15f)
+                        up = top.frame.tiles[up].parent
+                    }
                     val b = top.box(i, t).shrink(outline.strokeWidth / 2)
                     outline.color = c.text.toArgb()
                     g.drawRoundRect(b.l, b.t, b.r, b.b, 4 * dp, 4 * dp, outline)
@@ -249,4 +322,91 @@ fun MapView(
             }
         }
     }
+    val f = frame
+    val at = held
+    if (at != null && f != null) {
+        val (names, size) = remember(at, f) {
+            f.tree.read { f.tree.chain(at).drop(f.chain.size).map(f.tree::name) to f.tiles.firstOrNull { it.node == at }?.bytes }
+        }
+        Column(
+            Modifier.align(Alignment.TopCenter).padding(8.dp).clip(RoundedCornerShape(12.dp)).background(c.text).padding(14.dp, 9.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Txt(names.joinToString(" \u203a "), size = 14, bold = true, color = c.panel, lines = 3)
+            if (size != null) Txt(formatBytes(size), size = 13, color = c.panel)
+        }
+    }
+    }
+}
+
+/** Paints blocks in the finish of a look. Keeps its shaders, so a frame makes no new ones. */
+private class Brush(private val c: Colors, private val dp: Float) {
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp }
+    private val shade = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val place = Matrix()
+    private val shine = LinearGradient(
+        0f, 0f, 0f, 1f,
+        intArrayOf(Color.White.copy(alpha = if (c.dark) .20f else .34f).toArgb(), 0x00ffffff, 0x00000000, Color.Black.copy(alpha = if (c.dark) .20f else .05f).toArgb()),
+        floatArrayOf(0f, .5f, .5f, 1f), Shader.TileMode.CLAMP,
+    )
+    private val dusk = LinearGradient(0f, 0f, 0f, 1f, 0x00000000, 0xcc000000.toInt(), Shader.TileMode.CLAMP)
+    private val slopes = HashMap<Int, LinearGradient>()
+    private val inks = HashMap<Int, Color>()
+
+    fun ink(by: By, slot: Int) = inks.getOrPut(by.ordinal * 16 + slot) { c.ink(by, slot) }
+
+    private fun edge(g: Native, b: Box, r: Float, width: Float, color: Color) {
+        pen.strokeWidth = width
+        pen.color = color.toArgb()
+        val d = width / 2
+        g.drawRoundRect(b.l + d, b.t + d, b.r - d, b.b - d, r, r, pen)
+    }
+
+    private fun shaded(g: Native, b: Box, r: Float, s: LinearGradient) {
+        place.setScale(b.w, b.h)
+        place.postTranslate(b.l, b.t)
+        s.setLocalMatrix(place)
+        shade.shader = s
+        g.drawRoundRect(b.l, b.t, b.r, b.b, r, r, shade)
+    }
+
+    fun block(g: Native, b: Box, r: Float, by: By, slot: Int) {
+        val face = c.slot(by, slot)
+        val roomy = b.w > 9 * dp && b.h > 9 * dp
+        fill.color = (if (c.finish == Finish.NEON) lerp(c.canvas, face, .15f) else face.copy(alpha = c.face)).toArgb()
+        if (c.finish == Finish.GRADIENT && roomy) {
+            shaded(g, b, r, slopes.getOrPut(by.ordinal * 16 + slot) { LinearGradient(0f, 0f, 1f, 1f, face.toArgb(), c.end(by, slot).toArgb(), Shader.TileMode.CLAMP) })
+            return
+        }
+        g.drawRoundRect(b.l, b.t, b.r, b.b, r, r, fill)
+        if (c.finish == Finish.NEON) {
+            if (roomy) edge(g, b, r, 3 * dp, face.copy(alpha = .22f))
+            edge(g, b, r, dp, face)
+        } else if (c.finish == Finish.GLASS && roomy) {
+            shaded(g, b, r, shine)
+            edge(g, b, r, dp, Color.White.copy(alpha = if (c.dark) .24f else .55f))
+        }
+    }
+
+    fun folder(g: Native, b: Box, r: Float, depth: Int) {
+        fill.color = c.folder(depth).toArgb()
+        g.drawRoundRect(b.l, b.t, b.r, b.b, r, r, fill)
+        if (c.finish != Finish.FLAT && b.w > 9 * dp && b.h > 9 * dp) edge(g, b, r, dp, c.line)
+    }
+
+    fun picture(g: Native, b: Box, r: Float, p: Picture) {
+        // Fills the block; what does not fit is cut off evenly.
+        val k = maxOf(b.w / p.bitmap.width, b.h / p.bitmap.height)
+        place.setScale(k, k)
+        place.postTranslate((b.l + b.r - p.bitmap.width * k) / 2, (b.t + b.b - p.bitmap.height * k) / 2)
+        p.shader.setLocalMatrix(place)
+        shade.shader = p.shader
+        shade.isFilterBitmap = true
+        g.drawRoundRect(b.l, b.t, b.r, b.b, r, r, shade)
+    }
+
+    fun band(g: Native, b: Box, r: Float) = shaded(g, Box(b.l, b.b - 26 * dp, b.r, b.b), r, dusk)
+
+    fun trail(g: Native, b: Box, r: Float, strength: Float) = edge(g, b, r, 1.5f * dp, c.text.copy(alpha = strength))
 }

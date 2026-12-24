@@ -1,28 +1,35 @@
 //! The window: state, input, and the panels around the map.
 
+use crate::background;
 use crate::home::{self, Pick};
 use crate::map::{Change, Look, MapView};
+use crate::pictures::Pictures;
 use crate::settings::{Motion, Settings};
-use crate::theme::{self, Colors};
+use crate::theme::{self, Colors, Face, Skin, TINTS};
 use crate::widgets::{self, elided, glyph, icon_button, icon_button_on, menu_item};
 use eframe::egui::{
     self, Align, Align2, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, Panel, Popup,
     PopupCloseBehavior, Rect, RichText, Sense, Stroke, ThemePreference, Ui, pos2, vec2,
 };
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use sauravscope::analysis::{Analysis, analyse};
 use sauravscope::category::Category;
 use sauravscope::filter::{Filter, replace_token};
 use sauravscope::format;
-use sauravscope::layout::{Kind, Style, Tile, layout};
+use sauravscope::layout::{DETAILS, Kind, Style, Tile, layout};
 use sauravscope::os::{self, BIN, DELETE_KEYS, Drive, FILES, MOD};
+use sauravscope::paint::{self, AGE_LABELS, By, Paint, SLOTS};
 use sauravscope::scan::Scan;
 use sauravscope::tree::{Metric, NodeId, ROOT, Tree, flag};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 mod tools;
+mod updates;
 use tools::{Answer, Page, Tools};
+use updates::Update;
 
 const SIDE_WIDTH: f32 = 312.0;
 
@@ -39,21 +46,24 @@ enum Msg {
         scan: u64,
         node: NodeId,
         name: String,
+        forever: bool,
         result: Result<(), String>,
     },
     Tool {
         scan: u64,
         answer: Answer,
     },
+    Update(updates::Step),
     /// None if the user changed their mind.
     Exported(Option<Result<String, String>>),
 }
 
 enum Modal {
-    Delete { node: NodeId, blocked: Option<String> },
+    Delete { node: NodeId, blocked: Option<String>, forever: bool },
     DeleteMany(Vec<NodeId>),
     Errors,
     Shortcuts,
+    Update,
 }
 
 struct Toast {
@@ -70,12 +80,31 @@ enum Next {
     Went { from: NodeId },
 }
 
+/// One line of the legend.
+struct Group {
+    paint: Paint,
+    label: String,
+    bytes: u64,
+    on: bool,
+    hint: String,
+    act: Option<Act>,
+}
+
 enum Act {
+    By(By),
     Go(NodeId),
     Open(NodeId),
     Reveal(NodeId),
     Copy(NodeId),
+    CopyName(NodeId),
     Delete(NodeId),
+    /// Delete without the bin.
+    Erase(NodeId),
+    /// Scan just this folder.
+    Scan(NodeId),
+    Duplicates(NodeId),
+    Terminal(NodeId),
+    Properties(NodeId),
     Select(NodeId),
     Query(String),
     Rescan,
@@ -88,6 +117,19 @@ pub struct App {
     reduced: bool,
     motion_checked: Instant,
     wide_fonts: bool,
+    window: Option<RawWindowHandle>,
+    /// The system shows a blurred view of what is behind the window.
+    behind: bool,
+    /// Settings that still have to be written.
+    unsaved: bool,
+    update: Update,
+    /// Waiting for a new shortcut to be pressed.
+    recording: bool,
+    /// Show what changed once the scan is finished.
+    then_changes: bool,
+    pictures: Pictures,
+    /// When an item was last dragged out. It is not then dropped on ourselves.
+    dragged: Option<Instant>,
 
     scan: Option<Scan>,
     /// Tells results of an earlier scan from the current one.
@@ -113,6 +155,10 @@ pub struct App {
 
     map: MapView,
     laid_out: Option<(Rect, u64)>,
+    /// The largest folders here, which have their own colours.
+    mains: Vec<NodeId>,
+    /// What closed folders mostly hold, for one version of the tree.
+    contents: (u64, HashMap<NodeId, Paint>),
     layout_at: Instant,
     next: Next,
 
@@ -126,12 +172,10 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext, start: Option<String>) -> App {
+    pub fn new(cc: &eframe::CreationContext, start: Option<String>, changes: bool) -> App {
         let ctx = &cc.egui_ctx;
         let settings = Settings::load();
-        theme::install_fonts(ctx, false);
-        theme::install_style(ctx);
-        ctx.set_theme(settings.theme);
+        theme::install_fonts(ctx, settings.font, false);
         let (tx, rx) = channel();
         let now = Instant::now();
         let mut app = App {
@@ -139,6 +183,14 @@ impl App {
             reduced: os::prefers_reduced_motion(),
             motion_checked: now,
             wide_fonts: false,
+            window: cc.window_handle().ok().map(|h| h.as_raw()),
+            behind: false,
+            unsaved: false,
+            update: Update::default(),
+            recording: false,
+            then_changes: changes,
+            pictures: Pictures::default(),
+            dragged: None,
             scan: None,
             scan_no: 0,
             volume: None,
@@ -158,6 +210,8 @@ impl App {
             analysed_at: now,
             map: MapView::default(),
             laid_out: None,
+            mains: vec![],
+            contents: Default::default(),
             layout_at: now,
             next: Next::Keep,
             drives: None,
@@ -168,7 +222,17 @@ impl App {
             tx,
             rx,
         };
-        app.apply_motion(ctx);
+        app.apply_look(ctx);
+        if !cfg!(feature = "tour") {
+            os::refresh_integration();
+            std::thread::spawn(sauravscope::update::tidy);
+            background::ensure(&app.settings);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let ctx = ctx.clone();
+            os::answer_service(move || ctx.request_repaint());
+        }
         match start {
             Some(path) => app.start(ctx, &path),
             None => app.find_drives(ctx),
@@ -206,6 +270,8 @@ impl App {
         self.volume = if os::is_drive(&scan.root) { os::disk_space(&scan.root) } else { None };
         self.scan = Some(scan);
         self.scan_no += 1;
+        self.pictures.clear();
+        self.contents = Default::default();
         self.tools = Tools::default();
         self.view = ROOT;
         self.back.clear();
@@ -276,12 +342,19 @@ impl App {
                     }
                 }
                 Msg::Failed(text) => self.say(text, true),
-                Msg::Recycled { scan, node, name, result } => match result {
+                Msg::Recycled { scan, node, name, forever, result } => match result {
                     Ok(()) => {
                         if scan == self.scan_no {
                             self.forget(node);
                         }
-                        self.say(format!("Moved “{name}” to the {BIN}"), false);
+                        self.say(
+                            if forever {
+                                format!("Deleted “{name}”")
+                            } else {
+                                format!("Moved “{name}” to the {BIN}")
+                            },
+                            false,
+                        );
                     }
                     Err(e) => self.say(format!("“{name}” was not deleted. {e}"), true),
                 },
@@ -290,6 +363,7 @@ impl App {
                         self.tool_answer(answer);
                     }
                 }
+                Msg::Update(step) => self.update_answer(ctx, step),
                 Msg::Exported(result) => {
                     self.picking = false;
                     match result {
@@ -309,9 +383,13 @@ impl App {
         };
         if wide && !self.wide_fonts {
             self.wide_fonts = true;
-            theme::install_fonts(ctx, true);
+            theme::install_fonts(ctx, self.settings.font, true);
         }
         let done = scan.is_finished();
+        if done && std::mem::take(&mut self.then_changes) {
+            self.open_page(ctx, Page::Changes);
+        }
+        let Some(scan) = &self.scan else { return };
         if done && let Some(names) = self.restore.take() {
             let to = scan.tree().read().find(&names);
             self.go(to, false);
@@ -449,7 +527,27 @@ impl App {
                 ctx.copy_text(tree.read().path(n));
                 self.say("Path copied".into(), false);
             }
-            Act::Delete(n) => {
+            Act::CopyName(n) => {
+                ctx.copy_text(tree.read().name(n).to_owned());
+                self.say("Name copied".into(), false);
+            }
+            Act::Scan(n) => {
+                let path = tree.read().path(n);
+                self.start(ctx, &path);
+            }
+            Act::Duplicates(n) => {
+                self.go(n, true);
+                self.tools.search_again();
+                self.open_page(ctx, Page::Duplicates);
+            }
+            Act::Terminal(n) => {
+                let t = tree.read();
+                let folder = if t.node(n).is_dir() { n } else { t.node(n).parent };
+                done(os::terminal(&t.path(folder)));
+            }
+            Act::Properties(n) => done(os::properties(&tree.read().path(n))),
+            Act::Delete(n) | Act::Erase(n) => {
+                let forever = matches!(act, Act::Erase(_));
                 let blocked = if !scan.is_finished() {
                     Some("Wait for the scan to finish, or stop it, before deleting.".to_owned())
                 } else {
@@ -459,14 +557,15 @@ impl App {
                     } else if t.node(n).has(flag::LINK) {
                         Some(format!("This is a link to another place. Remove it in {FILES}."))
                     } else if t.any_inside(n, flag::ONLINE) {
+                        let kept = if forever { "" } else { " without keeping one in the bin" };
                         Some(format!(
-                            "This includes online-only files. Deleting them would remove the cloud copy without keeping one in the {BIN}."
+                            "This includes online-only files. Deleting them would remove the cloud copy{kept}."
                         ))
                     } else {
                         os::protected(&t.path(n)).map(str::to_owned)
                     }
                 };
-                self.modal = Some(Modal::Delete { node: n, blocked });
+                self.modal = Some(Modal::Delete { node: n, blocked, forever });
             }
             Act::Select(n) => {
                 let t = tree.read();
@@ -479,9 +578,16 @@ impl App {
                 }
             }
             Act::Query(q) => self.set_query(q),
+            Act::By(by) => {
+                self.contents.1.clear();
+                self.settings.by = by;
+                self.settings.save();
+                self.next = Next::Refresh;
+            }
             Act::Rescan => self.rescan(ctx),
             Act::Home => self.close_scan(ctx),
             Act::Metric(m) => {
+                self.contents.1.clear();
                 self.settings.metric = m;
                 self.settings.save();
                 self.epoch += 1;
@@ -562,6 +668,11 @@ impl App {
             let m = if self.settings.metric == Metric::OnDisk { Metric::Logical } else { Metric::OnDisk };
             self.act(ctx, Act::Metric(m));
         }
+        let less = hit(Modifiers::NONE, Key::Minus);
+        let more = hit(Modifiers::NONE, Key::Equals) || hit(Modifiers::NONE, Key::Plus);
+        if less || more {
+            self.change_detail(more);
+        }
         for (key, dir) in [
             (Key::ArrowLeft, vec2(-1.0, 0.0)),
             (Key::ArrowRight, vec2(1.0, 0.0)),
@@ -585,6 +696,9 @@ impl App {
         // Ctrl+C reaches the app as a copy event, not a key press.
         if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
             self.act(ctx, Act::Copy(n));
+        }
+        if hit(Modifiers::SHIFT, Key::Delete) || mac && hit(Modifiers::COMMAND | Modifiers::ALT, Key::Backspace) {
+            self.act(ctx, Act::Erase(n));
         }
         if hit(Modifiers::NONE, Key::Delete) || mac && hit(Modifiers::COMMAND, Key::Backspace) {
             self.act(ctx, Act::Delete(n));
@@ -617,6 +731,26 @@ impl App {
         if let Some(n) = best(true).or_else(|| best(false)) {
             self.selected = Some(n);
         }
+    }
+
+    /// Shows more or fewer levels of subfolders.
+    fn change_detail(&mut self, more: bool) {
+        let d = self.settings.detail;
+        let to = if more { (d + 1).min(DETAILS - 1) } else { d.saturating_sub(1) };
+        if to != d {
+            self.settings.detail = to;
+            self.settings.save();
+            self.next = Next::Refresh;
+        }
+    }
+
+    /// Puts the chosen theme in place.
+    fn apply_look(&mut self, ctx: &Context) {
+        // Pictures of the window can not include what is behind it.
+        self.behind =
+            !cfg!(feature = "tour") && self.window.is_some_and(|w| os::glass(w, self.settings.skin.is_glass()));
+        theme::install_style(ctx, &self.settings.choice(self.behind), self.settings.theme);
+        self.apply_motion(ctx);
     }
 
     fn apply_motion(&self, ctx: &Context) {
@@ -677,6 +811,13 @@ impl App {
                 }
                 self.tools_menu(ui);
                 self.filter_menu(ui);
+                let detail = self.settings.detail;
+                if icon_button(ui, glyph::MORE, "More subfolders (+)", detail + 1 < DETAILS).clicked() {
+                    self.change_detail(true);
+                }
+                if icon_button(ui, glyph::LESS, "Fewer subfolders (-)", detail > 0).clicked() {
+                    self.change_detail(false);
+                }
                 self.search_box(ui);
                 ui.add_space(8.0);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -807,19 +948,37 @@ impl App {
     fn settings_menu(&mut self, ui: &mut Ui) {
         let button = icon_button(ui, glyph::SETTINGS, "Settings", true);
         let ctx = ui.ctx().clone();
+        let room = (ctx.content_rect().height() - 90.0).max(240.0);
         Popup::menu(&button).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.set_width(280.0);
-            let mut changed = false;
-            let mut row = |ui: &mut Ui, title: &str, add: &mut dyn FnMut(&mut Ui) -> bool| {
-                ui.add_space(4.0);
-                ui.label(RichText::new(title).font(theme::bold(12.5)));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    changed |= add(ui);
-                });
-            };
-            let s = &mut self.settings;
-            row(ui, "Theme", &mut |ui| {
+            ui.set_width(330.0);
+            egui::ScrollArea::vertical()
+                .max_height(room)
+                .min_scrolled_height(room)
+                .show(ui, |ui| self.settings_rows(ui, &ctx));
+        });
+    }
+
+    fn settings_rows(&mut self, ui: &mut Ui, ctx: &Context) {
+        ui.set_width(316.0);
+        let before = self.settings.clone();
+        let row = |ui: &mut Ui, title: &str, add: &mut dyn FnMut(&mut Ui)| {
+            ui.add_space(4.0);
+            ui.label(RichText::new(title).font(theme::bold(12.5)));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                add(ui);
+            });
+        };
+        let s = &mut self.settings;
+        row(ui, "Theme", &mut |ui| {
+            for skin in Skin::ALL {
+                if skin_card(ui, s, skin) {
+                    s.skin = skin;
+                }
+            }
+        });
+        if s.skin.dark().is_none() {
+            row(ui, "Light or dark", &mut |ui| {
                 pick(
                     ui,
                     &mut s.theme,
@@ -828,31 +987,99 @@ impl App {
                         ("Light", ThemePreference::Light),
                         ("Dark", ThemePreference::Dark),
                     ],
-                )
+                );
             });
-            row(ui, "Animation", &mut |ui| {
-                pick(
-                    ui,
-                    &mut s.motion,
-                    &[("System", Motion::System), ("Full", Motion::Full), ("Reduced", Motion::Reduced)],
-                )
-            });
-            let before = s.metric;
-            row(ui, "Block size shows", &mut |ui| {
-                pick(ui, &mut s.metric, &[("Space on disk", Metric::OnDisk), ("File size", Metric::Logical)])
-            });
-            row(ui, "Remember scans, to see what changed", &mut |ui| {
-                pick(ui, &mut s.history, &[("On", true), ("Off", false)])
-            });
-            let metric = s.metric;
-            if changed {
-                ctx.set_theme(self.settings.theme);
-                self.settings.save();
-                self.apply_motion(&ctx);
-                if metric != before {
-                    self.act(&ctx, Act::Metric(metric));
+        }
+        if s.skin.is_glass() {
+            row(ui, "Glass tint", &mut |ui| {
+                for (i, (name, color)) in TINTS.iter().enumerate() {
+                    if swatch(ui, name, *color, s.tint == i) {
+                        s.tint = i;
+                    }
                 }
+            });
+            row(ui, "See-through", &mut |ui| {
+                ui.spacing_mut().slider_width = 220.0;
+                ui.add(egui::Slider::new(&mut s.clear, 0..=100).suffix("%"));
+            });
+        }
+        row(ui, "Easier to tell apart when colour-blind", &mut |ui| {
+            pick(ui, &mut s.distinct, &[("On", true), ("Off", false)]);
+        });
+        row(ui, "Font", &mut |ui| {
+            pick(ui, &mut s.font, &Face::ALL.map(|f| (f.label(), f)));
+        });
+        row(ui, "Show images as thumbnails", &mut |ui| {
+            pick(ui, &mut s.pictures, &[("On", true), ("Off", false)]);
+        });
+        row(ui, "Animation", &mut |ui| {
+            pick(
+                ui,
+                &mut s.motion,
+                &[("System", Motion::System), ("Full", Motion::Full), ("Reduced", Motion::Reduced)],
+            );
+        });
+        row(ui, "Block size shows", &mut |ui| {
+            pick(ui, &mut s.metric, &[("Space on disk", Metric::OnDisk), ("File size", Metric::Logical)]);
+        });
+        let on_off = [("On", true), ("Off", false)];
+        row(ui, "Search files from any app", &mut |ui| {
+            pick(ui, &mut s.anywhere, &on_off);
+            let label = if self.recording {
+                "Press the new shortcut".into()
+            } else {
+                format!("Shortcut: {}", widgets::keys(&s.shortcut))
+            };
+            if chip(ui, &label, self.recording) {
+                self.recording ^= true;
             }
+        });
+        if self.recording
+            && let Some(new) = pressed(ctx)
+        {
+            self.recording = false;
+            if let Some(new) = new {
+                s.shortcut = new;
+                s.anywhere = true;
+            }
+        }
+        row(ui, "Warn when a drive is nearly full", &mut |ui| {
+            pick(ui, &mut s.watch, &on_off);
+        });
+        let mut auto = os::autostart();
+        row(ui, START_WITH, &mut |ui| {
+            if pick(ui, &mut auto, &on_off) {
+                os::set_autostart(auto);
+                background::ensure(s);
+            }
+        });
+        #[cfg(windows)]
+        row(ui, "“Scan with SauravScope” in folder menus", &mut |ui| {
+            let mut on = os::folder_menu();
+            if pick(ui, &mut on, &on_off) {
+                os::set_folder_menu(on);
+            }
+        });
+        row(ui, "Remember scans, to see what changed", &mut |ui| {
+            pick(ui, &mut s.history, &[("On", true), ("Off", false)]);
+        });
+        let s = &self.settings;
+        if *s != before {
+            self.unsaved = true;
+            if s.font != before.font {
+                theme::install_fonts(ctx, s.font, self.wide_fonts);
+            }
+            if s.metric != before.metric {
+                self.act(ctx, Act::Metric(s.metric));
+            }
+            self.apply_look(ctx);
+            if (self.settings.anywhere, self.settings.watch) != (before.anywhere, before.watch) {
+                self.settings.save();
+                background::ensure(&self.settings);
+            }
+        }
+        {
+            let ctx = ctx.clone();
             ui.add_space(4.0);
             ui.separator();
             if menu_item(ui, glyph::FOLDER_OPEN, "Choose a folder", &format!("{MOD}+O"), true) {
@@ -865,10 +1092,13 @@ impl App {
                 self.tools.forget_history();
                 self.say("Earlier scans forgotten".into(), false);
             }
+            if menu_item(ui, glyph::DOWNLOAD, "Check for updates", env!("CARGO_PKG_VERSION"), true) {
+                self.look_for_update(&ctx);
+            }
             if menu_item(ui, glyph::KEYBOARD, "Keyboard shortcuts", "F1", true) {
                 self.modal = Some(Modal::Shortcuts);
             }
-        });
+        }
     }
 
     fn breadcrumbs(&self, ui: &mut Ui) -> Option<Act> {
@@ -941,7 +1171,15 @@ impl App {
         let mut stop = false;
         let mut show_errors = false;
         ui.horizontal_centered(|ui| {
-            if done {
+            // Where the pointer is on the map.
+            let over = self.hover.filter(|h| h.0 as usize != ROOT as usize || !done);
+            if let (Some((n, _)), true) = (over, self.map.pointed) {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let icon = if t.node(n).is_dir() { glyph::FOLDER } else { glyph::FILE };
+                ui.label(RichText::new(icon).font(theme::icon(12.0)).color(c.dim));
+                let room = ui.available_width() - if t.errors.is_empty() { 8.0 } else { 150.0 };
+                trail(ui, &t, &scan.root, n, room);
+            } else if done {
                 let head = if scan.was_cancelled() { "Stopped. Sizes are incomplete." } else { "Scanned" };
                 ui.label(small(format!(
                     "{head} {} and {} in {}",
@@ -966,7 +1204,7 @@ impl App {
                     let b = egui::Button::new(RichText::new(text).size(12.0).color(c.warn)).min_size(vec2(0.0, 22.0));
                     show_errors = ui.add(b).on_hover_text("See which folders, and why").clicked();
                 }
-                if !done {
+                if !done && !self.map.pointed {
                     let g =
                         elided(ui.painter(), &scan.current(), theme::regular(12.0), c.dim, ui.available_width() - 8.0);
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
@@ -1033,30 +1271,27 @@ impl App {
                         return;
                     }
                     ui.add_space(20.0);
-                    let title = if self.filter.is_empty() { "File types" } else { "File types, filtered" };
-                    ui.label(RichText::new(title).font(theme::bold(14.0)));
-                    ui.add_space(2.0);
-                    let mut order: Vec<Category> =
-                        Category::ALL.into_iter().filter(|&k| a.categories[k as usize].bytes > 0).collect();
-                    order.sort_by_key(|&k| std::cmp::Reverse(a.categories[k as usize].bytes));
+                    ui.label(RichText::new("Colours show").font(theme::bold(14.0)));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let mut by = self.settings.by;
+                        if pick(ui, &mut by, &[("Type", By::Type), ("Main folder", By::Folder), ("Age", By::Age)]) {
+                            act = Some(Act::By(by));
+                        }
+                    });
+                    ui.add_space(6.0);
+                    let groups = self.groups(&t, a);
                     let (rect, _) = ui.allocate_exact_size(vec2(width, 10.0), Sense::hover());
-                    let parts: Vec<_> = order
-                        .iter()
-                        .map(|&k| (a.categories[k as usize].bytes as f32 / a.total.bytes.max(1) as f32, c.category(k)))
-                        .collect();
+                    let whole = a.total.bytes.max(1);
+                    let parts: Vec<_> =
+                        groups.iter().map(|g| (g.bytes as f32 / whole as f32, c.paint(g.paint))).collect();
                     widgets::stacked_bar(ui.painter(), rect, &parts, c.raised);
                     ui.add_space(2.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for k in order {
-                        let s = a.categories[k as usize];
-                        let token = format!("type:{}", k.keyword());
-                        let on = sauravscope::filter::tokens(&self.query.to_lowercase()).contains(&token);
-                        let r = type_row(ui, width, c.category(k), k.label(), s.bytes, a.total.bytes, on);
-                        let hint = if on { "Click to show all types" } else { "Click to show only this type" };
-                        let hint = format!("{}\n{hint}", format::plural(s.files, "file", "files"));
-                        if r.on_hover_text(hint).clicked() {
-                            let new = (!on).then_some(token.as_str());
-                            act = Some(Act::Query(replace_token(&self.query, |t| t.starts_with("type:"), new)));
+                    for g in groups {
+                        let r = type_row(ui, width, c.paint(g.paint), &g.label, g.bytes, a.total.bytes, g.on);
+                        if r.on_hover_text(g.hint).clicked() && g.act.is_some() {
+                            act = g.act;
                         }
                     }
                     if !a.extensions.is_empty() {
@@ -1083,7 +1318,8 @@ impl App {
                         if t.is_removed(n) {
                             continue;
                         }
-                        let r = file_row(ui, width, &t, n, metric, self.selected == Some(n));
+                        let paint = paint::paint(&t, self.settings.by, self.view, &self.mains, n, format::now());
+                        let r = file_row(ui, width, &t, n, metric, c.paint(paint), self.selected == Some(n));
                         if r.clicked() {
                             act = Some(Act::Select(n));
                         }
@@ -1091,7 +1327,7 @@ impl App {
                             act = Some(Act::Go(n));
                         }
                         r.on_hover_text(t.path(n)).context_menu(|ui| {
-                            if let Some(a) = item_menu(ui, &t, n) {
+                            if let Some(a) = item_menu(ui, &t, n, scan.is_finished()) {
                                 act = Some(a);
                             }
                         });
@@ -1101,6 +1337,80 @@ impl App {
             });
         });
         act
+    }
+
+    /// The groups that colours stand for, with their sizes.
+    fn groups(&self, t: &Tree, a: &Analysis) -> Vec<Group> {
+        let tokens = sauravscope::filter::tokens(&self.query.to_lowercase());
+        let mut out = Vec::new();
+        match self.settings.by {
+            By::Type => {
+                for k in Category::ALL {
+                    let s = a.categories[k as usize];
+                    let token = format!("type:{}", k.keyword());
+                    let on = tokens.contains(&token);
+                    let hint = if on { "Click to show all types" } else { "Click to show only this type" };
+                    out.push(Group {
+                        paint: Paint::Type(k),
+                        label: k.label().into(),
+                        bytes: s.bytes,
+                        on,
+                        hint: format!("{}\n{hint}", format::plural(s.files, "file", "files")),
+                        act: Some(Act::Query(replace_token(
+                            &self.query,
+                            |t| t.starts_with("type:"),
+                            (!on).then_some(token.as_str()),
+                        ))),
+                    });
+                }
+                out.sort_by_key(|g| std::cmp::Reverse(g.bytes));
+            }
+            By::Age => {
+                for (i, (label, query)) in AGE_LABELS.iter().enumerate() {
+                    let s = a.ages[i];
+                    let on = tokens.iter().filter(|t| is_age(t)).map(String::as_str).eq(query.split(' '));
+                    let hint = if on { "Click to show all ages" } else { "Click to show only these" };
+                    out.push(Group {
+                        paint: Paint::Age(i as u8),
+                        label: (*label).into(),
+                        bytes: s.bytes,
+                        on,
+                        hint: format!("{}\n{hint}", format::plural(s.files, "file", "files")),
+                        act: Some(Act::Query(replace_token(&self.query, is_age, (!on).then_some(*query)))),
+                    });
+                }
+            }
+            By::Folder => {
+                let size = |n: NodeId| match &a.weights {
+                    Some(w) => w.bytes.get(n as usize).copied().unwrap_or(0),
+                    None => t.node(n).bytes(self.settings.metric),
+                };
+                let mut rest = a.total.bytes;
+                for (i, &n) in self.mains.iter().enumerate().filter(|m| !t.is_removed(*m.1)) {
+                    let bytes = size(n);
+                    rest = rest.saturating_sub(bytes);
+                    out.push(Group {
+                        paint: Paint::Folder(i as u8),
+                        label: t.name(n).into(),
+                        bytes,
+                        on: false,
+                        hint: format!("{}\nClick to zoom in", t.path(n)),
+                        act: Some(Act::Go(n)),
+                    });
+                }
+                out.sort_by_key(|g| std::cmp::Reverse(g.bytes));
+                out.push(Group {
+                    paint: Paint::Folder(SLOTS as u8),
+                    label: "Everything else".into(),
+                    bytes: rest,
+                    on: false,
+                    hint: "Smaller folders, and files next to them".into(),
+                    act: None,
+                });
+            }
+        }
+        out.retain(|g| g.bytes > 0);
+        out
     }
 
     fn details(&self, ui: &mut Ui, t: &Tree, scan: &Scan, id: NodeId) -> Option<Act> {
@@ -1211,7 +1521,29 @@ impl App {
                 None => None,
             }
         };
-        let tiles = layout(&t, self.view, area, self.settings.metric, weights, Style::default());
+        let (by, metric, detail) = (self.settings.by, self.settings.metric, self.settings.detail);
+        let tiles = layout(&t, self.view, area, metric, weights, Style::detail(detail));
+        self.mains = if by == By::Folder { paint::main_folders(&t, self.view) } else { vec![] };
+        if self.contents.0 != t.version {
+            self.contents = (t.version, HashMap::new());
+        }
+        let now = format::now();
+        let paints = tiles
+            .iter()
+            .map(|x| match (x.kind, by) {
+                (Kind::Rest { .. } | Kind::Untitled, _) => None,
+                (Kind::Folder, By::Folder) if x.depth == 0 => {
+                    Some(paint::paint(&t, by, self.view, &self.mains, x.node, now))
+                }
+                (Kind::Folder, _) => None,
+                // With few levels shown, closed folders are what there is to see.
+                (Kind::ClosedFolder, By::Type | By::Age) => (x.depth + 1 >= Style::detail(detail).levels).then(|| {
+                    let key = x.node;
+                    *self.contents.1.entry(key).or_insert_with(|| paint::main_paint(&t, by, key, metric, now))
+                }),
+                _ => Some(paint::paint(&t, by, self.view, &self.mains, x.node, now)),
+            })
+            .collect();
         let change = if self.reduced_motion() {
             Change::Instant
         } else {
@@ -1242,7 +1574,7 @@ impl App {
         self.layout_at = Instant::now();
         self.next = Next::Keep;
         drop(t);
-        self.map.set(tiles, area, change);
+        self.map.set(tiles, paints, area, change);
         ctx.request_repaint();
     }
 
@@ -1258,13 +1590,23 @@ impl App {
             ctx.request_repaint();
         }
 
-        let response = ui.interact(full, Id::unique("map"), Sense::click());
+        let response = ui.interact(full, Id::unique("map"), Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, "Disk map"));
         let menu_open = response.context_menu_opened();
         let pointer = response.hover_pos();
         if !menu_open {
-            self.hover = pointer.and_then(|p| self.map.hit(p)).map(Tile::key);
+            let hover = pointer.and_then(|p| self.map.hit(p)).map(Tile::key);
+            self.map.pointed = hover.is_some();
+            if hover != self.hover {
+                self.hover = hover;
+                // The status bar shows it too, and is already drawn.
+                ctx.request_repaint();
+            }
         }
+        let grabbed =
+            response.drag_started_by(egui::PointerButton::Primary).then(|| ctx.input(|i| i.pointer.press_origin()));
+        let grabbed = grabbed.flatten().and_then(|p| self.map.hit(p)).map(Tile::key);
+        self.pictures.step(&ctx);
         let mut act = None;
         if response.clicked() || response.secondary_clicked() {
             ctx.memory_mut(|m| {
@@ -1290,7 +1632,12 @@ impl App {
         let Some(scan) = &self.scan else { return };
         let t = scan.tree().read();
         let painter = ui.painter().with_clip_rect(full);
-        self.map.paint(&painter, &Look { tree: &t, colors: c, hover: self.hover, selected: self.selected });
+        let picture = |n: NodeId, _: Rect| self.picture(&ctx, &t, n);
+        let header = Style::detail(self.settings.detail).header;
+        self.map.paint(
+            &painter,
+            &Look { tree: &t, colors: &c, hover: self.hover, selected: self.selected, header, picture: &picture },
+        );
 
         if self.map.tiles.is_empty() && !self.map.zooming() {
             if let Some(a) = self.empty_state(ui, scan, &t, full) {
@@ -1303,7 +1650,7 @@ impl App {
         }
         response.context_menu(|ui| match self.selected {
             Some(n) => {
-                if let Some(a) = item_menu(ui, &t, n) {
+                if let Some(a) = item_menu(ui, &t, n, scan.is_finished()) {
                     act = Some(a);
                 }
             }
@@ -1316,7 +1663,22 @@ impl App {
                 }
             }
         });
+        let out =
+            grabbed.filter(|&(n, rest)| !rest && n != ROOT).map(|(n, _)| (t.path(n), t.any_inside(n, flag::ONLINE)));
         drop(t);
+        match (out, self.window) {
+            (Some((_, true)), _) => self.say("Online-only files can not be dragged out.".into(), true),
+            (Some((path, false)), Some(window)) => {
+                if let Err(e) = os::drag(window, &path) {
+                    self.say(e, true);
+                }
+                self.dragged = Some(Instant::now());
+                // The other app saw the button go up, not this one.
+                ctx.stop_dragging();
+                ctx.input_mut(|i| i.pointer = Default::default());
+            }
+            _ => {}
+        }
         if let Some(a) = act {
             self.act(&ctx, a);
         }
@@ -1326,6 +1688,14 @@ impl App {
         if go_forward {
             self.go_forward();
         }
+    }
+
+    /// The picture of an image file, if pictures are on.
+    fn picture(&self, ctx: &Context, t: &Tree, n: NodeId) -> Option<egui::TextureHandle> {
+        let node = t.node(n);
+        let fit = self.settings.pictures && node.cat == Category::Image && !node.is_dir() && node.size > 0;
+        // Making a picture of an online-only file would download it.
+        (fit && !node.has(flag::ONLINE)).then(|| self.pictures.get(ctx, n, || t.path(n))).flatten()
     }
 
     /// Message for a map with nothing in it.
@@ -1381,7 +1751,9 @@ impl App {
         let metric = self.settings.metric;
         let tile = self.map.tiles.iter().find(|x| x.key() == (id, rest));
         let Some(tile) = tile else { return };
-        let size = vec2(290.0, 96.0);
+        let picture = if rest { None } else { self.picture(ctx, t, id) };
+        let shown = picture.as_ref().map(|p| p.resolution_vec2() * (266.0 / p.resolution_vec2().max_elem()).min(1.0));
+        let size = vec2(290.0, 96.0 + shown.map_or(0.0, |s| s.y + 6.0));
         let mut pos = at + vec2(16.0, 18.0);
         if pos.x + size.x > bounds.right() {
             pos.x = at.x - size.x - 10.0;
@@ -1395,6 +1767,10 @@ impl App {
                 Frame::popup(ui.style()).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
                     ui.set_width(size.x - 24.0);
                     ui.spacing_mut().item_spacing.y = 2.0;
+                    if let (Some(p), Some(size)) = (&picture, shown) {
+                        ui.vertical_centered(|ui| ui.add(egui::Image::new((p.id(), size)).corner_radius(4)));
+                        ui.add_space(4.0);
+                    }
                     let small = |s: String| RichText::new(s).size(12.0).color(c.dim);
                     if let Kind::Rest { items } = tile.kind {
                         ui.label(
@@ -1425,6 +1801,16 @@ impl App {
     // ---- overlays ----
 
     fn modals(&mut self, ctx: &Context) {
+        if let Some(Modal::Update) = self.modal {
+            let shown = egui::Modal::new(Id::unique("update"))
+                .frame(widgets::dialog_frame(ctx))
+                .show(ctx, |ui| self.update_dialog(ui));
+            // While installing there is nothing to go back to.
+            if shown.inner || shown.should_close() && !matches!(self.update, Update::Loading(_)) {
+                self.modal = None;
+            }
+            return;
+        }
         let Some(modal) = &self.modal else { return };
         let c = Colors::of(ctx);
         let mut close = false;
@@ -1446,6 +1832,7 @@ impl App {
                 ui.add_space(12.0);
                 close = widgets::plain_button(ui, "Close").clicked();
             }
+            Modal::Update => {}
             Modal::Errors => {
                 ui.set_width(560.0);
                 let Some(scan) = &self.scan else { return };
@@ -1526,13 +1913,15 @@ impl App {
                     close = cancel.clicked();
                 });
             }
-            Modal::Delete { node, blocked } => {
+            Modal::Delete { node, blocked, forever } => {
                 ui.set_width(430.0);
                 let Some(scan) = &self.scan else { return };
                 let t = scan.tree().read();
                 let n = t.node(*node);
                 let title = if blocked.is_some() {
                     "This cannot be deleted here".into()
+                } else if *forever {
+                    "Delete permanently?".into()
                 } else {
                     format!("Move to the {BIN}?")
                 };
@@ -1559,16 +1948,24 @@ impl App {
                         close = widgets::plain_button(ui, "Close").clicked();
                     }
                     None => {
-                        ui.label(
-                            RichText::new(format!(
-                                "You can restore it from the {BIN}. The space is freed once you empty it."
-                            ))
-                            .color(c.dim),
-                        );
+                        if *forever {
+                            ui.label(
+                                RichText::new(format!("This cannot be undone. It will not be in the {BIN}."))
+                                    .color(c.danger),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new(format!(
+                                    "You can restore it from the {BIN}. The space is freed once you empty it."
+                                ))
+                                .color(c.dim),
+                            );
+                        }
                         ui.add_space(12.0);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if widgets::danger_button(ui, &format!("Move to {BIN}")).clicked() {
-                                go = Some((*node, t.path(*node), t.name(*node).to_owned()));
+                            let label = if *forever { "Delete permanently".into() } else { format!("Move to {BIN}") };
+                            if widgets::danger_button(ui, &label).clicked() {
+                                go = Some((*node, t.path(*node), t.name(*node).to_owned(), *forever));
                             }
                             let cancel = widgets::plain_button(ui, "Cancel");
                             // Enter should never delete by accident.
@@ -1581,12 +1978,17 @@ impl App {
                 }
             }
         });
-        if let Some((node, path, name)) = go {
+        if let Some((node, path, name, forever)) = go {
             let (tx, repaint, scan) = (self.tx.clone(), ctx.clone(), self.scan_no);
-            os::recycle(path, move |result| {
-                let _ = tx.send(Msg::Recycled { scan, node, name, result });
+            let done = move |result| {
+                let _ = tx.send(Msg::Recycled { scan, node, name, forever, result });
                 repaint.request_repaint();
-            });
+            };
+            if forever {
+                os::erase(path, done);
+            } else {
+                os::recycle(path, done);
+            }
             close = true;
         }
         if let Some(nodes) = go_all {
@@ -1631,6 +2033,21 @@ impl App {
     }
 
     fn drops(&mut self, ctx: &Context) {
+        if os::dragging() {
+            self.dragged = Some(Instant::now());
+        }
+        // An item let go of over this window did not come from elsewhere.
+        if self.dragged.is_some_and(|d| d.elapsed() < Duration::from_millis(600)) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(folder) = os::asked_folder() {
+            if self.scan.is_none() {
+                self.start(ctx, &folder);
+            } else {
+                background::launch(&[&folder]);
+            }
+        }
         let (hovering, dropped) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
         if hovering {
             let c = Colors::of(ctx);
@@ -1650,6 +2067,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if self.behind { [0.0; 4] } else { visuals.panel_fill.to_opaque().to_normalized_gamma_f32() }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.motion_checked.elapsed() > Duration::from_secs(2) {
@@ -1665,11 +2086,18 @@ impl eframe::App for App {
         self.keys(&ctx);
 
         let c = Colors::of(&ctx);
-        let bar = Frame::new().fill(c.panel).inner_margin(Margin::symmetric(8, 0));
+        if self.unsaved && !ctx.input(|i| i.pointer.any_down()) {
+            self.unsaved = false;
+            self.settings.save();
+        }
+        // Windows shows plain grey behind a window that is not in use.
+        let solid = self.behind && !ctx.input(|i| i.focused);
+        c.paint_backdrop(ui.painter(), ctx.content_rect(), solid);
+        let bar = Frame::new().fill(c.bar).inner_margin(Margin::symmetric(8, 0));
         Panel::top("top").exact_size(48.0).frame(bar).show(ui, |ui| self.top_bar(ui));
         let mut picked = None;
         if self.scan.is_some() {
-            let foot = Frame::new().fill(c.panel).inner_margin(Margin::symmetric(12, 0));
+            let foot = Frame::new().fill(c.bar).inner_margin(Margin::symmetric(12, 0));
             Panel::bottom("status").exact_size(30.0).frame(foot).show(ui, |ui| self.status_bar(ui));
             let open = ctx.animate_bool_with_time_and_easing(
                 Id::unique("side"),
@@ -1682,7 +2110,7 @@ impl eframe::App for App {
                 Panel::right("side")
                     .exact_size(SIDE_WIDTH * open)
                     .resizable(false)
-                    .frame(Frame::new().fill(c.panel))
+                    .frame(Frame::new().fill(c.bar))
                     .show(ui, |ui| {
                         // Contents keep their full width and slide, not squeeze.
                         let r = ui.max_rect();
@@ -1699,15 +2127,18 @@ impl eframe::App for App {
                     self.act(&ctx, a);
                 }
             }
-            egui::CentralPanel::default().frame(Frame::new().fill(c.canvas)).show(ui, |ui| self.map_area(ui));
+            egui::CentralPanel::default().frame(Frame::new().fill(c.ground)).show(ui, |ui| self.map_area(ui));
         } else {
-            egui::CentralPanel::default().frame(Frame::new().fill(c.panel)).show(ui, |ui| {
+            egui::CentralPanel::default().frame(Frame::new().fill(c.bar)).show(ui, |ui| {
                 picked = home::show(ui, self.drives.as_deref(), &self.settings.recent);
             });
         }
         match picked {
             Some(Pick::Path(p)) => self.start(&ctx, &p),
             Some(Pick::Browse) => self.browse(&ctx),
+            Some(Pick::Search) => {
+                background::launch(&["--search"]);
+            }
             None => {}
         }
         self.modals(&ctx);
@@ -1715,6 +2146,18 @@ impl eframe::App for App {
     }
 }
 
+#[cfg(windows)]
+const START_WITH: &str = "Start with Windows, quietly beside the clock";
+#[cfg(target_os = "macos")]
+const START_WITH: &str = "Open at login, quietly in the menu bar";
+#[cfg(windows)]
+const PROPERTIES: &str = "Properties";
+#[cfg(target_os = "macos")]
+const PROPERTIES: &str = "Get Info";
+#[cfg(windows)]
+const ERASE_KEYS: &str = "Shift+Delete";
+#[cfg(target_os = "macos")]
+const ERASE_KEYS: &str = "Cmd+Option+Backspace";
 #[cfg(windows)]
 const DENIED: &str = "Windows did not allow reading this folder.";
 #[cfg(target_os = "macos")]
@@ -1738,6 +2181,8 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+E", "Show it in Explorer"),
     ("Ctrl+C", "Copy its path"),
     ("Delete", "Move it to the Recycle Bin, after asking"),
+    ("Shift+Delete", "Delete it permanently, after asking"),
+    ("+ and -", "Show more or fewer levels of subfolders"),
     ("F5", "Scan again"),
     ("Ctrl+B", "Show or hide the side panel"),
     ("Ctrl+O", "Choose a folder"),
@@ -1758,6 +2203,8 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Cmd+E", "Show it in Finder"),
     ("Cmd+C", "Copy its path"),
     ("Cmd+Backspace", "Move it to the Trash, after asking"),
+    ("Cmd+Option+Backspace", "Delete it permanently, after asking"),
+    ("+ and -", "Show more or fewer levels of subfolders"),
     ("Cmd+R", "Scan again"),
     ("Cmd+B", "Show or hide the side panel"),
     ("Cmd+O", "Choose a folder"),
@@ -1792,7 +2239,7 @@ fn kind_text(t: &Tree, id: NodeId) -> String {
     s
 }
 
-fn item_menu(ui: &mut Ui, t: &Tree, n: NodeId) -> Option<Act> {
+fn item_menu(ui: &mut Ui, t: &Tree, n: NodeId, done: bool) -> Option<Act> {
     let node = t.node(n);
     let mut act = None;
     if node.is_dir() && menu_item(ui, glyph::ZOOM, "Zoom in", "Enter", node.count > 0) {
@@ -1807,11 +2254,155 @@ fn item_menu(ui: &mut Ui, t: &Tree, n: NodeId) -> Option<Act> {
     if menu_item(ui, glyph::COPY, "Copy path", &format!("{MOD}+C"), true) {
         act = Some(Act::Copy(n));
     }
+    if menu_item(ui, glyph::COPY, "Copy name", "", true) {
+        act = Some(Act::CopyName(n));
+    }
+    ui.separator();
+    let inside = node.is_dir() && node.count > 0;
+    if inside && n != ROOT && menu_item(ui, glyph::SEARCH, "Scan only this folder", "", true) {
+        act = Some(Act::Scan(n));
+    }
+    if inside && menu_item(ui, glyph::BROOM, "Find duplicates in here", "", done) {
+        act = Some(Act::Duplicates(n));
+    }
+    if !node.is_dir() && node.ext != 0 {
+        let ext = t.ext_name(node.ext);
+        if menu_item(ui, glyph::FILTER, &format!("Show only .{ext} files"), "", true) {
+            act = Some(Act::Query(format!(".{ext}")));
+        }
+    }
+    if menu_item(ui, glyph::TERMINAL, "Open a terminal here", "", true) {
+        act = Some(Act::Terminal(n));
+    }
+    if menu_item(ui, glyph::INFO, PROPERTIES, "", true) {
+        act = Some(Act::Properties(n));
+    }
     ui.separator();
     if menu_item(ui, glyph::DELETE, &format!("Move to {BIN}"), DELETE_KEYS, n != ROOT) {
         act = Some(Act::Delete(n));
     }
+    if menu_item(ui, glyph::CLOSE, "Delete permanently", ERASE_KEYS, n != ROOT) {
+        act = Some(Act::Erase(n));
+    }
     act
+}
+
+/// The folders down to `n`, cut from the left if there is no room for all.
+fn trail(ui: &mut Ui, t: &Tree, root: &str, n: NodeId, room: f32) {
+    let c = Colors::of(ui.ctx());
+    let chain = t.chain(n);
+    let mut job = egui::text::LayoutJob::default();
+    let small = |color| egui::TextFormat::simple(theme::regular(12.0), color);
+    let wide = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), theme::regular(12.0), c.text).size().x;
+    let gap = wide("  \u{203A}  ");
+    let mut left = room;
+    let mut from = chain.len();
+    let label = |n: NodeId| if n == ROOT { os::root_label(root) } else { t.name(n).to_owned() };
+    while from > 0 {
+        let w = wide(&label(chain[from - 1])) + gap;
+        if w > left && from < chain.len() {
+            break;
+        }
+        left -= w;
+        from -= 1;
+    }
+    if from > 0 {
+        job.append("\u{2026}  \u{203A}  ", 0.0, small(c.dim));
+    }
+    for (i, &n) in chain.iter().enumerate().skip(from) {
+        let last = i + 1 == chain.len();
+        job.append(&label(n), 0.0, small(if last { c.text } else { c.dim }));
+        if !last {
+            job.append("  \u{203A}  ", 0.0, small(c.dim));
+        }
+    }
+    ui.add(egui::Label::new(job).truncate().selectable(false));
+}
+
+/// The combination that was just pressed; Some(None) if the person gave up.
+fn pressed(ctx: &Context) -> Option<Option<String>> {
+    use sauravscope::shortcut::Shortcut;
+    ctx.input_mut(|i| {
+        let found = i.events.iter().find_map(|e| match e {
+            egui::Event::Key { key: Key::Escape, pressed: true, .. } => Some(None),
+            egui::Event::Key { key, pressed: true, modifiers: m, .. } => {
+                let mut text = String::new();
+                let cmd = cfg!(target_os = "macos") && m.mac_cmd;
+                for (on, name) in [(m.ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+"), (cmd, "Cmd+")] {
+                    if on {
+                        text += name;
+                    }
+                }
+                Shortcut::parse(&(text + key.name())).map(|s| Some(s.to_string()))
+            }
+            _ => None,
+        });
+        if found.is_some() {
+            i.events.clear();
+        }
+        found
+    })
+}
+
+fn is_age(token: &str) -> bool {
+    token.starts_with("older:") || token.starts_with("newer:")
+}
+
+/// A small map in the look it stands for.
+fn skin_card(ui: &mut Ui, s: &Settings, skin: Skin) -> bool {
+    let c = Colors::of(ui.ctx());
+    let (rect, r) = ui.allocate_exact_size(vec2(99.0, 76.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, s.skin == skin, skin.label()));
+    if !ui.is_rect_visible(rect) {
+        return r.clicked();
+    }
+    let look = Colors::new(&theme::Choice { skin, ..s.choice(false) }, c.dark);
+    let face = Rect::from_min_size(rect.min, vec2(rect.width(), 54.0));
+    let p = ui.painter().with_clip_rect(face.intersect(ui.clip_rect()));
+    p.rect_filled(face, 6, look.canvas);
+    look.paint_backdrop(&p, face.shrink(1.0), true);
+    p.rect_filled(face, 6, look.ground);
+    let inside = face.shrink(5.0);
+    p.rect_filled(inside, 3, look.folder(0));
+    let at = |x: f32, y: f32, w: f32, h: f32| {
+        let i = inside.shrink(2.0);
+        Rect::from_min_size(i.min + vec2(x * i.width(), y * i.height()), vec2(w * i.width(), h * i.height()))
+            .shrink(1.0)
+    };
+    for (spot, cat) in [
+        (at(0.0, 0.0, 0.46, 1.0), Category::Video),
+        (at(0.46, 0.0, 0.30, 0.56), Category::Archive),
+        (at(0.76, 0.0, 0.24, 0.56), Category::Image),
+        (at(0.46, 0.56, 0.22, 0.44), Category::App),
+        (at(0.68, 0.56, 0.32, 0.44), Category::Document),
+    ] {
+        look.paint_block(&p, spot, 2.0, Paint::Type(cat), 1.0, false, false);
+    }
+    let on = s.skin == skin;
+    let edge = if on { Stroke::new(2.0, c.text) } else { Stroke::new(1.0, if r.hovered() { c.dim } else { c.line }) };
+    ui.painter().rect_stroke(face, 6, edge, egui::StrokeKind::Inside);
+    let font = if on { theme::bold(11.5) } else { theme::regular(11.5) };
+    let ink = if on { c.text } else { c.dim };
+    ui.painter().text(rect.center_bottom() - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, skin.label(), font, ink);
+    if r.has_focus() {
+        ui.painter().rect_stroke(rect.expand(2.0), 7, Stroke::new(1.0, c.dim), egui::StrokeKind::Inside);
+    }
+    r.clicked()
+}
+
+fn swatch(ui: &mut Ui, name: &str, color: egui::Color32, on: bool) -> bool {
+    let c = Colors::of(ui.ctx());
+    let (rect, r) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
+    let p = ui.painter();
+    p.circle(rect.center(), 10.0, color, Stroke::new(1.0, c.dim));
+    if color.a() == 0 {
+        p.line_segment([rect.center() + vec2(-7.0, 7.0), rect.center() + vec2(7.0, -7.0)], Stroke::new(1.5, c.dim));
+    }
+    if on || r.hovered() || r.has_focus() {
+        p.circle_stroke(rect.center(), 13.0, Stroke::new(if on { 2.0 } else { 1.0 }, c.text));
+    }
+    r.on_hover_text(name).clicked()
 }
 
 fn chip(ui: &mut Ui, label: &str, on: bool) -> bool {
@@ -1861,7 +2452,15 @@ fn type_row(
     r
 }
 
-fn file_row(ui: &mut Ui, width: f32, t: &Tree, n: NodeId, metric: Metric, selected: bool) -> egui::Response {
+fn file_row(
+    ui: &mut Ui,
+    width: f32,
+    t: &Tree,
+    n: NodeId,
+    metric: Metric,
+    color: egui::Color32,
+    selected: bool,
+) -> egui::Response {
     let c = Colors::of(ui.ctx());
     let node = t.node(n);
     let (rect, r) = ui.allocate_exact_size(vec2(width, 40.0), Sense::click());
@@ -1873,11 +2472,7 @@ fn file_row(ui: &mut Ui, width: f32, t: &Tree, n: NodeId, metric: Metric, select
     if selected || r.hovered() || r.has_focus() {
         p.rect_filled(rect.expand2(vec2(8.0, 0.0)), 6, if selected { c.raised_hover } else { c.raised });
     }
-    p.rect_filled(
-        Rect::from_center_size(pos2(rect.left() + 5.0, rect.top() + 13.0), vec2(10.0, 10.0)),
-        3,
-        c.category(node.cat),
-    );
+    p.rect_filled(Rect::from_center_size(pos2(rect.left() + 5.0, rect.top() + 13.0), vec2(10.0, 10.0)), 3, color);
     let size: Arc<egui::Galley> = p.layout_no_wrap(format::bytes(node.bytes(metric)), theme::regular(13.0), c.text);
     let room = width - 19.0 - size.size().x - 10.0;
     p.galley(pos2(rect.right() - size.size().x, rect.top() + 4.0), size, c.text);

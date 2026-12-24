@@ -1,12 +1,17 @@
 //! Windows integration: drives, Explorer, Recycle Bin, motion setting.
 
 use super::{Drive, DriveKind, Places};
+use raw_window_handle::RawWindowHandle;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use windows::Win32::Foundation::E_ABORT;
+use windows::Win32::Foundation::{E_ABORT, HWND, SIZE};
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK};
+use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemServices::FILE_SUPPORTS_HARD_LINKS;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -187,6 +192,138 @@ pub fn reveal(path: String, done: impl FnOnce(Result<(), String>) + Send + 'stat
     });
 }
 
+/// Opens a terminal in a folder.
+pub fn terminal(folder: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    // A path given as an argument could be taken for terminal commands, so the
+    // folder is passed as the place to start in.
+    if std::process::Command::new("wt.exe").args(["-d", "."]).current_dir(folder).spawn().is_ok() {
+        return Ok(());
+    }
+    const CREATE_NEW_CONSOLE: u32 = 0x10;
+    std::process::Command::new("powershell.exe")
+        .arg("-NoExit")
+        .current_dir(folder)
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .spawn()
+        .map(drop)
+        .map_err(|_| "Windows could not open a terminal here.".into())
+}
+
+/// Shows the Properties window. Call it from the main thread, which keeps the
+/// window alive.
+pub fn properties(path: &str) -> Result<(), String> {
+    let path = HSTRING::from(path);
+    if unsafe { SHObjectProperties(None, SHOP_FILEPATH, &path, PCWSTR::null()) }.as_bool() {
+        Ok(())
+    } else {
+        Err("Windows could not show the properties.".into())
+    }
+}
+
+/// Dragging out holds everything else up here, so it is never still going on.
+pub fn dragging() -> bool {
+    false
+}
+
+/// Lets the person drop an item in another app. Returns once it is over. They
+/// always get a copy, so a slip of the hand never moves anything.
+pub fn drag(window: RawWindowHandle, path: &str) -> Result<(), String> {
+    let RawWindowHandle::Win32(h) = window else { return Ok(()) };
+    let run = || -> windows::core::Result<()> {
+        unsafe {
+            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+            let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
+            let allowed = DROPEFFECT_COPY | DROPEFFECT_LINK;
+            SHDoDragDrop(Some(HWND(h.hwnd.get() as _)), &data, None, allowed)?;
+        }
+        Ok(())
+    };
+    run().map_err(|e| e.message().to_string())
+}
+
+fn registry_number(key: PCWSTR, name: PCWSTR) -> Option<u32> {
+    let (mut value, mut size) = (0u32, 4u32);
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            name,
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut size),
+        )
+    };
+    r.is_ok().then_some(value)
+}
+
+/// Shows a blurred view of what is behind the window, wherever the app leaves it
+/// see-through. False if this system cannot, or was told not to.
+pub fn glass(window: RawWindowHandle, on: bool) -> bool {
+    let RawWindowHandle::Win32(h) = window else { return false };
+    let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let on = on && registry_number(key, w!("EnableTransparency")) != Some(0);
+    let kind = if on { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
+    // Windows 10 and early Windows 11 do not know this attribute.
+    let r = unsafe {
+        DwmSetWindowAttribute(HWND(h.hwnd.get() as _), DWMWA_SYSTEMBACKDROP_TYPE, (&raw const kind).cast(), 4)
+    };
+    on && r.is_ok()
+}
+
+/// A small picture of a file: width, height, and premultiplied RGBA. Call it off
+/// the UI thread, on one that has called `picture_thread`.
+pub fn picture(path: &str, side: u32) -> Option<(usize, usize, Vec<u8>)> {
+    unsafe {
+        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
+        let size = SIZE { cx: side as i32, cy: side as i32 };
+        let bitmap = item.GetImage(size, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+        let read = || {
+            let mut about = BITMAP::default();
+            let len = size_of::<BITMAP>() as i32;
+            if GetObjectW(bitmap.into(), len, Some((&raw mut about).cast())) == 0 {
+                return None;
+            }
+            let (w, h) = (about.bmWidth, about.bmHeight.abs());
+            if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) {
+                return None;
+            }
+            let header = BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                // Top row first.
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            };
+            let mut info = BITMAPINFO { bmiHeader: header, ..Default::default() };
+            let mut px = vec![0u8; w as usize * h as usize * 4];
+            let dc = CreateCompatibleDC(None);
+            let rows = GetDIBits(dc, bitmap, 0, h as u32, Some(px.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS);
+            let _ = DeleteDC(dc);
+            // Pictures with no transparency often come with an empty alpha channel.
+            let solid = px.as_chunks::<4>().0.iter().all(|p| p[3] == 0);
+            for p in px.as_chunks_mut::<4>().0 {
+                p.swap(0, 2);
+                if solid {
+                    p[3] = 255;
+                }
+            }
+            (rows == h).then_some((w as usize, h as usize, px))
+        };
+        let out = read();
+        let _ = DeleteObject(bitmap.into());
+        out
+    }
+}
+
+/// Prepares a thread for calls to `picture`.
+pub fn picture_thread() {
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+}
+
 /// A reason not to delete this path, if there is one.
 pub fn protected(path: &str) -> Option<&'static str> {
     let norm = |s: &str| s.trim_end_matches('\\').to_lowercase();
@@ -217,6 +354,40 @@ pub fn recycle(path: String, done: impl FnOnce(Result<(), String>) + Send + 'sta
         let r = recycle_now(&path);
         done(r);
     });
+}
+
+/// Deletes one item for good.
+pub fn erase(path: String, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    on_shell_thread(move || done(erase_now(&path)));
+}
+
+fn erase_now(path: &str) -> Result<(), String> {
+    if let Some(why) = protected(path) {
+        return Err(why.into());
+    }
+    let there = || std::fs::symlink_metadata(path).is_ok();
+    if !there() {
+        return Err("It is no longer there.".into());
+    }
+    let run = || -> windows::core::Result<()> {
+        unsafe {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            op.SetOperationFlags(
+                FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_NO_CONNECTED_ELEMENTS | FOFX_EARLYFAILURE,
+            )?;
+            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+            op.DeleteItem(&item, None)?;
+            op.PerformOperations()
+        }
+    };
+    let result = run();
+    if !there() {
+        return Ok(());
+    }
+    match result {
+        Ok(()) => Err("Windows did not delete the item. It may be in use.".into()),
+        Err(e) => Err(e.message().to_string()),
+    }
 }
 
 /// Moves items one after another. `ready` has the last word on each.
@@ -358,5 +529,109 @@ impl IFileOperationProgressSink_Impl for RecycleOnly_Impl {
     }
     fn ResumeTimer(&self) -> windows::core::Result<()> {
         Ok(())
+    }
+}
+
+// ---- fitting in with the system ----
+
+/// Opens a page of the project in the browser.
+pub fn open_page(url: &'static str) {
+    unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
+}
+
+/// Where files are kept that can be made again.
+pub fn cache_dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("SauravScope"))
+}
+
+fn write_registry(key: &str, name: &str, value: &str) -> bool {
+    let data: Vec<u16> = value.encode_utf16().chain([0]).collect();
+    let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+    let size = data.len() as u32 * 2;
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &key, &name, REG_SZ.0, Some(data.as_ptr().cast()), size) }.is_ok()
+}
+
+fn read_registry(key: &str, name: &str) -> Option<String> {
+    let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+    let mut data = [0u16; 2048];
+    let mut size = size_of_val(&data) as u32;
+    let out = Some(data.as_mut_ptr().cast());
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, &key, &name, RRF_RT_REG_SZ, None, out, Some(&mut size)) }
+        .is_ok()
+        .then(|| from_wide(&data))
+}
+
+fn this_exe() -> Option<String> {
+    Some(std::env::current_exe().ok()?.to_string_lossy().into_owned())
+}
+
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const MENUS: [&str; 3] = [
+    r"Software\Classes\Directory\shell\SauravScope",
+    r"Software\Classes\Directory\Background\shell\SauravScope",
+    r"Software\Classes\Drive\shell\SauravScope",
+];
+
+/// Whether the app starts quietly when the person signs in.
+pub fn autostart() -> bool {
+    read_registry(RUN, "SauravScope").is_some()
+}
+
+pub fn set_autostart(on: bool) -> bool {
+    if on {
+        this_exe().is_some_and(|exe| write_registry(RUN, "SauravScope", &format!("\"{exe}\" --background")))
+    } else {
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN), w!("SauravScope")) }.is_ok()
+    }
+}
+
+/// Whether folders have a “Scan with SauravScope” command in Explorer.
+pub fn folder_menu() -> bool {
+    read_registry(&format!(r"{}\command", MENUS[0]), "").is_some()
+}
+
+pub fn set_folder_menu(on: bool) -> bool {
+    let Some(exe) = this_exe() else { return false };
+    MENUS.iter().all(|key| {
+        if on {
+            write_registry(key, "", "Scan with SauravScope")
+                && write_registry(key, "Icon", &exe)
+                && write_registry(&format!(r"{key}\command"), "", &format!("\"{exe}\" \"%V\""))
+        } else {
+            unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(*key)) }.is_ok()
+        }
+    })
+}
+
+/// Points both of the above at this copy of the app, if it was moved.
+pub fn refresh_integration() {
+    let Some(exe) = this_exe() else { return };
+    let moved = |v: Option<String>| v.is_some_and(|v| !v.contains(&exe));
+    if moved(read_registry(RUN, "SauravScope")) {
+        set_autostart(true);
+    }
+    if moved(read_registry(&format!(r"{}\command", MENUS[0]), "")) {
+        set_folder_menu(true);
+    }
+}
+
+/// Takes the app out of the system's settings again.
+pub fn forget_integration() {
+    if autostart() {
+        set_autostart(false);
+    }
+    if folder_menu() {
+        set_folder_menu(false);
+    }
+}
+
+/// Rounds the corners of a window without a title bar, where the system does so.
+pub fn round_corners(window: RawWindowHandle) {
+    if let RawWindowHandle::Win32(h) = window {
+        let v = DWMWCP_ROUND;
+        unsafe {
+            let window = HWND(h.hwnd.get() as _);
+            let _ = DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const v).cast(), 4);
+        }
     }
 }

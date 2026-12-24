@@ -25,6 +25,10 @@ class Filter private constructor(val query: String) {
     val problems = ArrayList<String>()
     val isEmpty get() = !active
     val hasTerms get() = terms.isNotEmpty()
+    val excludes get() = terms.any { it.exclude }
+    /** Whether something other than words picks files. */
+    val aboutFiles get() = exts.isNotEmpty() || notExts.isNotEmpty() || cats.isNotEmpty() || min > 0 || max < Long.MAX_VALUE ||
+        older > 0 || newer < Long.MAX_VALUE
 
     init {
         for (t in tokens(query)) if (add(t.lowercase())) active = true else problems += t
@@ -63,6 +67,22 @@ class Filter private constructor(val query: String) {
             if (if (t.glob) glob(t.pattern, lower) else t.pattern in lower) bits = bits or (1 shl i)
         }
         return bits
+    }
+
+    /** How well a name fits the words looked for. */
+    fun rank(name: String): Int {
+        val lower = name.lowercase()
+        val stem = lower.substringBeforeLast('.').ifEmpty { lower }
+        return terms.filter { !it.exclude && !it.glob }.sumOf { t ->
+            val w = t.pattern
+            when {
+                w !in lower -> 0
+                lower == w || stem == w -> 100
+                lower.startsWith(w) -> 60
+                Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(w)).containsMatchIn(lower) -> 40
+                else -> 10
+            }
+        }
     }
 
     fun termsOk(bits: Int): Boolean {

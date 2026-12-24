@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+#[path = "macos_ui.rs"]
+mod ui;
+pub use ui::*;
+
 pub const SYSTEM: &str = "macOS";
 pub const FILES: &str = "Finder";
 pub const BIN: &str = "Trash";

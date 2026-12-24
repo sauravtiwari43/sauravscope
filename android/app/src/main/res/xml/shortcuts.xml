@@ -1,0 +1,11 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="search"
+        android:icon="@drawable/ic_search"
+        android:shortcutShortLabel="@string/search_files">
+        <intent
+            android:action="com.sauravtiwari.sauravscope.SEARCH"
+            android:targetPackage="com.sauravtiwari.sauravscope"
+            android:targetClass="com.sauravtiwari.sauravscope.MainActivity" />
+    </shortcut>
+</shortcuts>

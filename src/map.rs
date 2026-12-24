@@ -5,9 +5,10 @@
 
 use crate::theme::{self, Colors, mix};
 use crate::widgets::{elided, glyph};
-use eframe::egui::{Align2, Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
+use eframe::egui::{Align2, Color32, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle, Vec2, pos2, vec2};
 use sauravscope::format;
 use sauravscope::layout::{Kind, Tile};
+use sauravscope::paint::Paint;
 use sauravscope::tree::{NodeId, Tree, flag};
 use std::collections::HashMap;
 
@@ -26,6 +27,7 @@ pub enum Change {
 
 struct Zoom {
     other: Vec<Tile>,
+    other_paints: Vec<Option<Paint>>,
     hole: Rect,
     inward: bool,
     t: f32,
@@ -34,6 +36,10 @@ struct Zoom {
 #[derive(Default)]
 pub struct MapView {
     pub tiles: Vec<Tile>,
+    /// Colour group of each tile; None for a neutral one.
+    paints: Vec<Option<Paint>>,
+    /// The pointer is on a block right now.
+    pub pointed: bool,
     /// Where each tile is drawn right now, and how opaque it is.
     now: Vec<(Rect, f32)>,
     area: Option<Rect>,
@@ -46,7 +52,14 @@ pub struct Look<'a> {
     pub colors: &'a Colors,
     pub hover: Option<(NodeId, bool)>,
     pub selected: Option<NodeId>,
+    /// Height of a folder's title.
+    pub header: f32,
+    /// Picture to show on a file's block, once there is one.
+    pub picture: &'a dyn Fn(NodeId, Rect) -> Option<TextureHandle>,
 }
+
+/// Blocks at least this large show a picture.
+pub const PICTURE_SIDE: f32 = 30.0;
 
 const ZOOM_SECONDS: f32 = 0.38;
 
@@ -88,10 +101,11 @@ impl MapView {
         *self = MapView::default();
     }
 
-    pub fn set(&mut self, tiles: Vec<Tile>, area: Rect, change: Change) {
+    pub fn set(&mut self, tiles: Vec<Tile>, paints: Vec<Option<Paint>>, area: Rect, change: Change) {
         let targets = |tiles: &[Tile]| tiles.iter().map(|t| (t.rect, 1.0)).collect::<Vec<_>>();
         let old = std::mem::take(&mut self.tiles);
         let old_now = std::mem::take(&mut self.now);
+        let old_paints = std::mem::replace(&mut self.paints, paints);
         self.area = Some(area);
         match change {
             Change::Instant => {
@@ -111,7 +125,7 @@ impl MapView {
                 self.now = targets(&tiles);
                 self.settling = false;
                 let inward = matches!(change, Change::ZoomIn { .. });
-                self.zoom = Some(Zoom { other: old, hole, inward, t: 0.0 });
+                self.zoom = Some(Zoom { other: old, other_paints: old_paints, hole, inward, t: 0.0 });
             }
             // Mid-flight the camera is already moving everything; just swap in
             // the fresh numbers.
@@ -185,31 +199,48 @@ impl MapView {
     pub fn paint(&self, p: &Painter, look: &Look) {
         let Some(area) = self.area else { return };
         let Some(z) = &self.zoom else {
-            for (t, &(r, a)) in self.tiles.iter().zip(&self.now) {
-                tile(p, look, t, r, a, true);
+            for ((t, paint), &(r, a)) in self.tiles.iter().zip(&self.paints).zip(&self.now) {
+                tile(p, look, t, *paint, r, a, true);
             }
+            self.trail(p, look);
             return;
         };
         let s = if z.inward { ease_in_out(z.t) } else { 1.0 - ease_in_out(z.t) };
         let cam = camera(area, z.hole, s);
-        let (outer, inner) = if z.inward { (&z.other, &self.tiles) } else { (&self.tiles, &z.other) };
-        for t in outer {
-            tile(p, look, t, remap(t.rect, cam, area), 1.0, true);
+        let (then, now) = ((&z.other, &z.other_paints), (&self.tiles, &self.paints));
+        let (outer, inner) = if z.inward { (then, now) } else { (now, then) };
+        for (t, paint) in outer.0.iter().zip(outer.1) {
+            tile(p, look, t, *paint, remap(t.rect, cam, area), 1.0, true);
         }
         let alpha = smooth(0.05, 0.6, s);
         if alpha > 0.0 {
             // A backdrop keeps the old contents of the folder from showing through.
             let hole = remap(z.hole, cam, area);
             p.rect_filled(hole, 4, look.colors.canvas.gamma_multiply(alpha));
-            for t in inner {
+            for (t, paint) in inner.0.iter().zip(inner.1) {
                 let r = remap(remap(t.rect, area, z.hole), cam, area);
-                tile(p, look, t, r, alpha, s > 0.4);
+                tile(p, look, t, *paint, r, alpha, s > 0.4);
             }
+        }
+    }
+
+    /// Outlines every folder around the block under the pointer.
+    fn trail(&self, p: &Painter, look: &Look) {
+        let Some(key) = look.hover else { return };
+        let Some(i) = self.tiles.iter().position(|t| t.key() == key) else { return };
+        let mut up = self.tiles[i].parent;
+        let mut strength = 0.75;
+        while let Some(i) = up {
+            let (rect, alpha) = self.now[i as usize];
+            let line = Stroke::new(1.5, look.colors.text.gamma_multiply(strength * alpha));
+            p.rect_stroke(rect, 5.0, line, StrokeKind::Inside);
+            strength = (strength * 0.8).max(0.35);
+            up = self.tiles[i as usize].parent;
         }
     }
 }
 
-fn tile(p: &Painter, look: &Look, t: &Tile, rect: Rect, alpha: f32, text: bool) {
+fn tile(p: &Painter, look: &Look, t: &Tile, paint: Option<Paint>, rect: Rect, alpha: f32, text: bool) {
     let c = look.colors;
     if !rect.intersects(p.clip_rect()) || rect.width() < 0.5 || rect.height() < 0.5 {
         return;
@@ -217,21 +248,42 @@ fn tile(p: &Painter, look: &Look, t: &Tile, rect: Rect, alpha: f32, text: bool) 
     let node = look.tree.node(t.node);
     let hovered = look.hover == Some(t.key());
     let selected = !t.is_rest() && look.selected == Some(t.node);
-    let under = c.folder(t.depth.saturating_sub(1));
-    let mut fill = match t.kind {
-        Kind::Folder | Kind::Untitled | Kind::ClosedFolder => c.folder(t.depth),
-        Kind::Rest { .. } => mix(c.canvas, under, 0.7),
-        // Cloud-only files look hollow: they are listed but not stored here.
-        Kind::File if node.has(flag::ONLINE) => mix(under, c.category(node.cat), 0.28),
-        Kind::File => mix(under, c.category(node.cat), if c.dark { 0.82 } else { 0.92 }),
-    };
-    if hovered {
-        fill = mix(fill, if c.dark { Color32::WHITE } else { Color32::BLACK }, 0.10);
-    }
     let round = (rect.width().min(rect.height()) * 0.18).min(if t.kind == Kind::Folder { 6.0 } else { 4.0 });
-    p.rect_filled(rect, round, fill.gamma_multiply(alpha));
-    if t.kind == Kind::Folder && !c.dark {
-        p.rect_stroke(rect, round, Stroke::new(1.0, c.line.gamma_multiply(alpha)), StrokeKind::Inside);
+    // Cloud-only files look hollow: they are listed but not stored here.
+    let hollow = t.is_rest() || node.has(flag::ONLINE);
+    let mut pictured = false;
+    let block = if t.kind == Kind::Folder { None } else { paint };
+    if let Some(of) = block {
+        c.paint_block(p, rect, round, of, alpha, hollow, hovered);
+        if rect.width() >= PICTURE_SIDE
+            && rect.height() >= PICTURE_SIDE
+            && let Some(picture) = (look.picture)(t.node, rect)
+        {
+            pictured = true;
+            let inside = rect.shrink(1.5);
+            let size = picture.resolution_vec2();
+            // Fill the block and cut what sticks out, like a cover.
+            let share = inside.size() / size;
+            let shown = share / share.x.max(share.y);
+            let uv = Rect::from_center_size(pos2(0.5, 0.5), shown);
+            let tint = Color32::WHITE.gamma_multiply(alpha * if hovered { 0.85 } else { 1.0 });
+            p.add(eframe::egui::epaint::RectShape::filled(inside, round, tint).with_texture(picture.id(), uv));
+        }
+    } else {
+        let mut fill = match t.kind {
+            Kind::Rest { .. } => c.rest(t.depth),
+            _ => c.folder(t.depth),
+        };
+        if let Some(of) = paint {
+            fill = mix(fill, c.paint(of), 0.22);
+        }
+        if hovered {
+            fill = mix(fill, if c.dark { Color32::WHITE } else { Color32::BLACK }, 0.10);
+        }
+        p.rect_filled(rect, round, fill.gamma_multiply(alpha));
+        if t.kind == Kind::Folder && c.outlines_folders() {
+            p.rect_stroke(rect, round, Stroke::new(1.0, c.line.gamma_multiply(alpha)), StrokeKind::Inside);
+        }
     }
     if selected {
         p.rect_stroke(rect, round, Stroke::new(2.0, c.text.gamma_multiply(alpha)), StrokeKind::Inside);
@@ -242,17 +294,31 @@ fn tile(p: &Painter, look: &Look, t: &Tile, rect: Rect, alpha: f32, text: bool) 
         return;
     }
 
-    let on_type = matches!(t.kind, Kind::File) && !node.has(flag::ONLINE);
-    let ink = if on_type { c.ink_on(c.category(node.cat)) } else { c.text };
-    let ink = ink.gamma_multiply(alpha);
-    let soft = if on_type { ink.gamma_multiply(0.86) } else { c.dim.gamma_multiply(alpha) };
+    let ink = match block {
+        _ if pictured => Color32::WHITE,
+        Some(of) if !hollow => c.ink(of),
+        _ => c.text,
+    };
+    let soft = if pictured || block.is_some() && !hollow { ink.gamma_multiply(0.86) } else { c.dim };
+    let (ink, soft) = (ink.gamma_multiply(alpha), soft.gamma_multiply(alpha));
     // Whole steps of width, so an animating block reuses its cached text.
     let room = ((rect.width() - 12.0) / 6.0).floor() * 6.0;
     let clip = p.with_clip_rect(rect.intersect(p.clip_rect()));
     let left = rect.left() + 6.0;
 
+    if pictured {
+        // One line along the bottom, so that the picture stays the main thing.
+        if rect.height() >= 64.0 && rect.width() >= 64.0 {
+            let band = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 21.0), rect.max).shrink(1.5);
+            p.rect_filled(band, round, Color32::from_black_alpha((160.0 * alpha) as u8));
+            let g = elided(&clip, look.tree.name(t.node), theme::regular(11.5), ink, room);
+            clip.galley(pos2(left, band.center().y - g.size().y / 2.0), g, ink);
+        }
+        return;
+    }
+
     if t.kind == Kind::Folder {
-        let y = rect.top() + 10.5;
+        let y = rect.top() + look.header * 0.55;
         let mut name_room = room;
         if room > 130.0 {
             let g = clip.layout_no_wrap(format::bytes(t.bytes), theme::regular(11.0), soft);
@@ -284,6 +350,7 @@ fn tile(p: &Painter, look: &Look, t: &Tile, rect: Rect, alpha: f32, text: bool) 
         clip.galley(pos2(left, top + line), g, soft);
     }
     let mark = if node.has(flag::ONLINE) { Some(glyph::CLOUD) } else { None };
+    let mark = if t.kind == Kind::ClosedFolder && block.is_some() { Some(glyph::FOLDER) } else { mark };
     if let (Some(m), true) = (mark, !t.is_rest() && rect.height() > 54.0 && rect.width() > 54.0) {
         clip.text(rect.max - vec2(7.0, 6.0), Align2::RIGHT_BOTTOM, m, theme::icon(13.0), soft);
     }
@@ -317,8 +384,8 @@ mod tests {
     fn morph_starts_where_the_block_was_and_settles_on_target() {
         let (a, b) = (area(), Rect::from_min_size(pos2(50.0, 50.0), vec2(40.0, 40.0)));
         let mut m = MapView::default();
-        m.set(one(a), a, Change::Instant);
-        m.set(one(b), a, Change::Morph);
+        m.set(one(a), vec![None], a, Change::Instant);
+        m.set(one(b), vec![None], a, Change::Morph);
         assert_eq!(m.now[0].0, a);
         let mut frames = 0;
         while m.step(1.0 / 60.0) {
@@ -331,8 +398,8 @@ mod tests {
     #[test]
     fn zoom_ends() {
         let mut m = MapView::default();
-        m.set(one(area()), area(), Change::Instant);
-        m.set(one(area()), area(), Change::ZoomIn { hole: area().shrink(200.0) });
+        m.set(one(area()), vec![None], area(), Change::Instant);
+        m.set(one(area()), vec![None], area(), Change::ZoomIn { hole: area().shrink(200.0) });
         assert!(m.zooming());
         for _ in 0..60 {
             m.step(1.0 / 60.0);

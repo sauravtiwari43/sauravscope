@@ -9,7 +9,12 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.Settings
+import android.view.View
+import android.content.pm.PackageManager
+import androidx.compose.runtime.remember
 import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -22,8 +27,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.core.content.FileProvider
 import com.sauravtiwari.sauravscope.core.extensionOf
-import com.sauravtiwari.sauravscope.ui.DarkColors
-import com.sauravtiwari.sauravscope.ui.LightColors
+import com.sauravtiwari.sauravscope.ui.Colors
+import com.sauravtiwari.sauravscope.ui.LocalType
 import com.sauravtiwari.sauravscope.ui.LocalColors
 import com.sauravtiwari.sauravscope.ui.Root
 import java.io.File
@@ -37,6 +42,10 @@ interface Outside {
     fun share(path: String)
     fun copy(text: String)
     fun export(name: String)
+    fun showFolder(path: String)
+    fun askToNotify()
+    /** Lets the person drop a file in the app beside this one. */
+    fun drag(from: View, path: String)
 }
 
 class MainActivity : ComponentActivity(), Outside {
@@ -51,10 +60,15 @@ class MainActivity : ComponentActivity(), Outside {
         if (uri != null) model.export(uri)
     }
 
+    private val notify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (!ok) model.notice = Notice("Notifications are off for SauravScope, so warnings cannot be shown.")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) follow(intent)
         setContent {
-            val dark = when (model.theme) {
+            val dark = model.look.skin.dark ?: when (model.theme) {
                 Theme.SYSTEM -> isSystemInDarkTheme()
                 Theme.LIGHT -> false
                 Theme.DARK -> true
@@ -64,8 +78,43 @@ class MainActivity : ComponentActivity(), Outside {
                 enableEdgeToEdge(bars, bars)
                 if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
             }
-            CompositionLocalProvider(LocalColors provides if (dark) DarkColors else LightColors) { Root(model, this) }
+            val colors = remember(model.look, dark) { Colors(model.look, dark) }
+            CompositionLocalProvider(LocalColors provides colors, LocalType provides model.type) { Root(model, this) }
         }
+    }
+
+    /** Opened by the search shortcut, the tile, or a warning. */
+    private fun follow(i: Intent) {
+        if (i.action != Intent.ACTION_MAIN) model.called++
+        when (i.action) {
+            SEARCH -> { model.closeTool(); model.finding = true }
+            CHANGES -> { model.onResume(); i.getStringExtra("volume")?.let(model::showChanges) }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        follow(intent)
+    }
+
+    override fun askToNotify() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            notify.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    override fun showFolder(path: String) {
+        // The phone's own Files app knows folders by volume and path.
+        val primary = Environment.getExternalStorageDirectory().path
+        val (root, rest) = if (path == primary || path.startsWith("$primary/")) "primary" to path.removePrefix(primary)
+        else path.removePrefix("/storage/").let { it.substringBefore('/') to "/" + it.substringAfter('/', "") }
+        val uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "$root:${rest.trim('/')}")
+        launch(Intent(Intent.ACTION_VIEW).setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    }
+
+    override fun drag(from: View, path: String) {
+        val i = lend(path, Intent.ACTION_VIEW) ?: return
+        val clip = ClipData(File(path).name, arrayOf(i.type), ClipData.Item(i.data))
+        from.startDragAndDrop(clip, View.DragShadowBuilder(from), null, View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ)
     }
 
     override fun onResume() {
@@ -123,8 +172,13 @@ class MainActivity : ComponentActivity(), Outside {
     }
 
     override fun copy(text: String) {
-        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Path", text))
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("SauravScope", text))
         // Newer versions of Android show their own confirmation.
-        if (Build.VERSION.SDK_INT < 33) model.notice = Notice("Path copied")
+        if (Build.VERSION.SDK_INT < 33) model.notice = Notice("Copied")
+    }
+
+    companion object {
+        const val SEARCH = "com.sauravtiwari.sauravscope.SEARCH"
+        const val CHANGES = "com.sauravtiwari.sauravscope.CHANGES"
     }
 }

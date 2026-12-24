@@ -41,3 +41,24 @@ fn important_folders_are_refused() {
     assert!(protected(r"C:\WindowsOld-backup\x.zip").is_none());
     assert!(protected(&(std::env::var("USERPROFILE").unwrap() + r"\Downloads\x.zip")).is_none());
 }
+
+#[test]
+fn erased_for_good_but_never_what_the_system_needs() {
+    let dir = std::env::temp_dir().join(format!("sauravscope-erase-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("inside")).unwrap();
+    std::fs::write(dir.join("inside/a.txt"), "x").unwrap();
+    std::fs::write(dir.join("b.txt"), "x").unwrap();
+    let erase = |p: &std::path::Path| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        sauravscope::os::erase(p.to_string_lossy().into_owned(), move |r| tx.send(r).unwrap());
+        rx.recv().unwrap()
+    };
+    erase(&dir.join("b.txt")).unwrap();
+    assert!(!dir.join("b.txt").exists() && dir.join("inside/a.txt").exists());
+    erase(&dir).unwrap();
+    assert!(!dir.exists());
+    assert!(erase(&dir).is_err(), "already gone");
+    for p in [r"C:\Windows", r"C:\", r"C:\Users"] {
+        assert!(sauravscope::os::protected(p).is_some(), "{p}");
+    }
+}

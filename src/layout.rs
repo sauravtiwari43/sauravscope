@@ -48,11 +48,29 @@ pub struct Style {
     pub gap: f32,
     /// Blocks with less area than this are merged into a `Rest` block.
     pub min_area: f32,
+    /// Folders this deep are shown closed.
+    pub levels: u16,
+}
+
+/// Steps of detail, from the main folders alone to the smallest blocks.
+pub const DETAILS: usize = 7;
+pub const DETAIL: usize = 4;
+
+impl Style {
+    pub fn detail(step: usize) -> Style {
+        let plain = Style::default();
+        match step {
+            0..=3 => Style { levels: [1, 2, 3, 5][step], ..plain },
+            5 => Style { header: 17.0, pad: 2.0, gap: 1.5, min_area: 28.0, ..plain },
+            6.. => Style { header: 15.0, pad: 1.5, gap: 1.0, min_area: 14.0, ..plain },
+            _ => plain,
+        }
+    }
 }
 
 impl Default for Style {
     fn default() -> Self {
-        Self { header: 19.0, pad: 3.0, gap: 2.0, min_area: 48.0 }
+        Self { header: 19.0, pad: 3.0, gap: 2.0, min_area: 48.0, levels: u16::MAX }
     }
 }
 
@@ -177,7 +195,9 @@ pub fn layout(
                 None => (dir, rest, Kind::Rest { items: rest_items }),
                 Some(&(b, c)) if !tree.node(c).is_dir() => (c, b, Kind::File),
                 Some(&(b, c)) => {
-                    let kind = if rect.width() >= 44.0 && rect.height() >= style.header + 16.0 {
+                    let kind = if depth + 1 >= style.levels {
+                        Kind::ClosedFolder
+                    } else if rect.width() >= 44.0 && rect.height() >= style.header + 16.0 {
                         Kind::Folder
                     } else if rect.width() >= 9.0 && rect.height() >= 9.0 {
                         Kind::Untitled

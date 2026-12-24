@@ -42,12 +42,18 @@ class Tile(
 }
 
 /** Sizes in pixels. */
-class LayoutStyle(val dp: Float) {
-    val header = 20 * dp
-    val pad = 3 * dp
-    val gap = 2 * dp
-    val minArea = 110 * dp * dp
+class LayoutStyle(val dp: Float, detail: Int = DETAIL) {
+    val header = floatArrayOf(20f, 18f, 16f)[maxOf(0, detail - DETAIL)] * dp
+    val pad = floatArrayOf(3f, 2f, 1.5f)[maxOf(0, detail - DETAIL)] * dp
+    val gap = floatArrayOf(2f, 1.5f, 1f)[maxOf(0, detail - DETAIL)] * dp
+    val minArea = floatArrayOf(110f, 56f, 26f)[maxOf(0, detail - DETAIL)] * dp * dp
+    /** Folders this deep are shown closed. */
+    val levels = if (detail >= DETAIL) Int.MAX_VALUE else intArrayOf(1, 2, 3, 5)[detail]
 }
+
+/** Steps of detail, from the main folders alone to the smallest blocks. */
+const val DETAILS = 7
+const val DETAIL = 4
 
 /**
  * Lays out [weights] (largest first, all positive) inside [area]. Each block's
@@ -127,6 +133,7 @@ fun layout(tree: Tree, view: Int, area: Box, metric: Metric, weights: LongArray?
             val n = kept[i]
             val kind = when {
                 !tree.isDir(n) -> Kind.FILE
+                depth + 1 >= style.levels -> Kind.CLOSED
                 box.w >= 48 * style.dp && box.h >= style.header + 16 * style.dp -> Kind.FOLDER
                 box.w >= 9 * style.dp && box.h >= 9 * style.dp -> Kind.UNTITLED
                 else -> Kind.CLOSED

@@ -46,8 +46,43 @@ Name: "{autodesktop}\SauravScope"; Filename: "{app}\sauravscope.exe"; Tasks: des
 
 [Run]
 Filename: "{app}\sauravscope.exe"; Description: "{cm:LaunchProgram,SauravScope}"; Flags: nowait postinstall skipifsilent
+; "Check for updates" in the app installs quietly and then starts it again.
+Filename: "{app}\sauravscope.exe"; Flags: nowait runasoriginaluser; Check: IsUpdate
+
+[UninstallRun]
+; Ends the part beside the clock and takes the app out of sign-in and Explorer.
+Filename: "{app}\sauravscope.exe"; Parameters: "--forget"; Flags: runhidden; RunOnceId: "Forget"
 
 [UninstallDelete]
-; The app's own preferences. Nothing else is ever written.
+; The app's own files. Nothing else is ever written.
 Type: files; Name: "{userappdata}\SauravScope\settings.txt"
+Type: files; Name: "{userappdata}\SauravScope\watch.txt"
+Type: files; Name: "{userappdata}\SauravScope\history\*.scan"
+Type: dirifempty; Name: "{userappdata}\SauravScope\history"
+Type: files; Name: "{localappdata}\SauravScope\names.index"
+Type: filesandordirs; Name: "{localappdata}\SauravScope\update"
+Type: dirifempty; Name: "{localappdata}\SauravScope"
 Type: dirifempty; Name: "{userappdata}\SauravScope"
+
+[Code]
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:update|0}') = '1';
+end;
+
+{ The copy beside the clock would keep the old file in use. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+  Old: String;
+  Settings: AnsiString;
+begin
+  Old := ExpandConstant('{app}\sauravscope.exe');
+  { Version 0.2.0 and older would take this word for a folder to scan. }
+  if LoadStringFromFile(ExpandConstant('{userappdata}\SauravScope\settings.txt'), Settings) then;
+  if FileExists(Old) and ((Pos('anywhere=', String(Settings)) > 0) or
+     FileExists(ExpandConstant('{localappdata}\SauravScope\names.index')) or
+     RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'SauravScope')) then
+    Exec(Old, '--stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Result := '';
+end;

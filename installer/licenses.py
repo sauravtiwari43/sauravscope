@@ -30,7 +30,9 @@ for p in sorted(meta["packages"], key=lambda p: p["name"]):
         missing.append(f'{label}  {p.get("repository") or ""}')
     for f in found:
         texts.setdefault(f.read_text("utf-8", "replace").strip(), []).append(f"{label}: {f.name}")
-out = ["SauravScope includes the following open-source libraries.\n"]
+for f in sorted((root / "assets/fonts").glob("*-OFL.txt")):
+    texts.setdefault(f.read_text("utf-8").strip(), []).append(f"{f.stem.removesuffix('-OFL')} font (OFL-1.1)")
+out = ["SauravScope includes the following open-source libraries and fonts.\n"]
 for text, users in texts.items():
     out += ["=" * 78, *users, "-" * 78, text, ""]
 if missing:

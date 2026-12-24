@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -48,7 +49,7 @@ import com.sauravtiwari.sauravscope.core.*
 import kotlinx.coroutines.delay
 import java.io.File
 
-private enum class Overlay { FILTER, SETTINGS, CONFIRM_BIN, CONFIRM_MANY, CONFIRM_ERASE, UNREADABLE }
+private enum class Overlay { FILTER, SETTINGS, CONFIRM_BIN, CONFIRM_MANY, CONFIRM_ERASE, UNREADABLE, MORE, CONFIRM_DELETE, FOUND, BIN_FOUND, UPDATE }
 
 @Composable
 fun Root(m: Model, out: Outside) {
@@ -57,16 +58,19 @@ fun Root(m: Model, out: Outside) {
     var showBin by remember { mutableStateOf(false) }
     var toBin by remember { mutableStateOf<Int?>(null) }
     var toErase by remember { mutableStateOf(emptyList<BinRow>()) }
-    val close = { overlay = null }
+    var found by remember { mutableStateOf<Found?>(null) }
+    val close = { if (overlay == Overlay.UPDATE) m.closeUpdate(); overlay = null }
+    LaunchedEffect(m.called) { if (m.called > 0) { close(); showBin = false } }
     val screen = when {
         !m.fileAccess -> 0
+        m.finding -> 5
         showBin -> 2
         m.session != null && m.tool != null -> 4
         m.session != null -> 3
         else -> 1
     }
 
-    Box(Modifier.fillMaxSize().background(c.canvas)) {
+    Box(Modifier.fillMaxSize().then(remember(c) { c.backdrop() })) {
         AnimatedContent(screen, transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) }, label = "screen") {
             Box(Modifier.fillMaxSize().safeDrawingPadding(), Alignment.TopCenter) {
                 when (it) {
@@ -79,15 +83,50 @@ fun Root(m: Model, out: Outside) {
                         onSettings = { overlay = Overlay.SETTINGS },
                         onUnreadable = { overlay = Overlay.UNREADABLE },
                         onBin = { node -> toBin = node; overlay = Overlay.CONFIRM_BIN },
+                        onMore = { node -> toBin = node; overlay = Overlay.MORE },
                     )
                     4 -> ToolScreen(m) { overlay = Overlay.CONFIRM_MANY }
+                    5 -> SearchScreen(m, { f -> found = f; overlay = Overlay.FOUND }) { m.finding = false }
                 }
             }
         }
         NoticeBar(m)
         Sheet(overlay == Overlay.FILTER, close) { FilterSheet(m, close) }
-        Sheet(overlay == Overlay.SETTINGS, close) { SettingsSheet(m, out) }
+        Sheet(overlay == Overlay.SETTINGS, close) { SettingsSheet(m, out) { m.checkForUpdate(); overlay = Overlay.UPDATE } }
         Sheet(overlay == Overlay.UNREADABLE, close) { UnreadableSheet(m) }
+        Sheet(overlay == Overlay.UPDATE, close) { UpdateSheet(m, close) }
+        Sheet(overlay == Overlay.MORE, close) {
+            toBin?.let { node -> MoreSheet(m, out, node, close) { found = null; overlay = Overlay.CONFIRM_DELETE } }
+        }
+        Sheet(overlay == Overlay.FOUND, close) {
+            found?.let { f -> FoundSheet(m, out, f, close, { overlay = Overlay.BIN_FOUND }) { overlay = Overlay.CONFIRM_DELETE } }
+        }
+        Sheet(overlay == Overlay.BIN_FOUND, close) {
+            found?.let { f ->
+                Txt("Move “${f.name}” to the bin?", size = 20, bold = true)
+                Dim("${formatBytes(f.size)}. You can put it back from the bin. The space is freed once you empty the bin.", size = 15)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button("Cancel", Modifier.weight(1f), onClick = close)
+                    Button("Move to bin", Modifier.weight(1f), Look.DANGER) { close(); m.moveToBin(f.path) }
+                }
+            }
+        }
+        Sheet(overlay == Overlay.CONFIRM_DELETE, close) {
+            val f = found
+            val node = toBin
+            val t = m.session?.tree
+            val (name, note) = when {
+                f != null -> f.name to formatBytes(f.size)
+                node != null && t != null -> remember(node) { t.read { t.name(node) to (if (t.isDir(node)) plural(t.files[node], "file", "files") + ", " else "") + formatBytes(t.bytes(node, m.metric)) } }
+                else -> "" to ""
+            }
+            Txt("Delete “$name” permanently?", size = 20, bold = true)
+            Dim("$note. It does not go to the bin and cannot be put back.", size = 15)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button("Cancel", Modifier.weight(1f), onClick = close)
+                Button("Delete", Modifier.weight(1f), Look.DANGER) { close(); if (f != null) m.eraseNow(f.path) else if (node != null) m.eraseNow(node) }
+            }
+        }
         Sheet(overlay == Overlay.CONFIRM_BIN, close) {
             val node = toBin
             val t = m.session?.tree
@@ -127,7 +166,8 @@ fun Root(m: Model, out: Outside) {
     }
     BackHandler(showBin && overlay == null) { showBin = false }
     BackHandler(screen == 4 && overlay == null) { m.closeTool() }
-    BackHandler(overlay != null) { overlay = null }
+    BackHandler(screen == 5 && overlay == null) { m.finding = false }
+    BackHandler(overlay != null) { close() }
 }
 
 @Composable
@@ -167,7 +207,7 @@ private fun Welcome(out: Outside) = Column(
 ) {
     Txt("See what fills your phone", size = 30, bold = true)
     Dim("SauravScope draws your storage as a map. The bigger the block, the more space it takes.", size = 16)
-    Dim("To measure your folders it needs access to all files. It opens files only when you search for duplicates, and it has no internet access.", size = 16)
+    Dim("To measure your folders it needs access to all files. It opens files only to compare duplicates or show thumbnails, and it goes online only when you check for updates.", size = 16)
     Button("Allow file access", Modifier.fillMaxWidth(), Look.PRIMARY, onClick = out::askFileAccess)
 }
 
@@ -188,6 +228,13 @@ private fun Home(m: Model, out: Outside, onBin: () -> Unit, onSettings: () -> Un
                 Txt("SauravScope", Modifier.weight(1f), 26, true)
                 IconButton(Glyph.SETTINGS, "Settings", onClick = onSettings)
             }
+        }
+        item {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.card).clickable(role = Role.Button) { m.finding = true }
+                    .heightIn(min = 52.dp).padding(horizontal = 16.dp),
+                Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+            ) { Icon(Glyph.SEARCH, tint = c.dim, size = 22.dp); Dim("Search every file by name", size = 16) }
         }
         items(m.volumes) { v ->
             Card(onClick = { m.scan(Place(v.name, v.dir, v)) }) {
@@ -214,12 +261,12 @@ private fun Home(m: Model, out: Outside, onBin: () -> Unit, onSettings: () -> Un
             Txt("Folders", Modifier.padding(top = 8.dp, start = 4.dp), 16, true)
         }
         if (places.isNotEmpty()) item {
-            Column(Modifier.clip(RoundedCornerShape(16.dp)).background(c.panel)) {
+            Column(Modifier.clip(RoundedCornerShape(16.dp)).background(c.card)) {
                 for (p in places) Line(Glyph.FOLDER, p.name) { m.scan(p) }
             }
         }
         item {
-            Column(Modifier.clip(RoundedCornerShape(16.dp)).background(c.panel)) {
+            Column(Modifier.clip(RoundedCornerShape(16.dp)).background(c.card)) {
                 Line(Glyph.BIN, "Bin", if (m.binRows.isEmpty()) "Empty" else formatBytes(m.binRows.sumOf { it.bytes }), onBin)
             }
         }
@@ -227,7 +274,7 @@ private fun Home(m: Model, out: Outside, onBin: () -> Unit, onSettings: () -> Un
 }
 
 @Composable
-private fun Line(g: Glyph, text: String, note: String = "", onClick: () -> Unit) = Row(
+fun Line(g: Glyph, text: String, note: String = "", onClick: () -> Unit) = Row(
     Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable(role = Role.Button, onClick = onClick).padding(16.dp, 8.dp),
     Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
 ) {
@@ -271,7 +318,7 @@ private fun BinScreen(m: Model, onBack: () -> Unit, onErase: (List<BinRow>) -> U
 
 @Composable
 private fun MapScreen(
-    m: Model, out: Outside, covered: Boolean, onFilter: () -> Unit, onSettings: () -> Unit, onUnreadable: () -> Unit, onBin: (Int) -> Unit,
+    m: Model, out: Outside, covered: Boolean, onFilter: () -> Unit, onSettings: () -> Unit, onUnreadable: () -> Unit, onBin: (Int) -> Unit, onMore: (Int) -> Unit,
 ) {
     val s = m.session ?: return
     var searching by remember(s.place) { mutableStateOf(m.query.isNotEmpty()) }
@@ -300,12 +347,12 @@ private fun MapScreen(
                         Tabs(if (m.tab == Tab.MAP) Tab.LARGEST else m.tab, listOf(Tab.LARGEST, Tab.TYPES, Tab.TOOLS)) { m.tab = it }
                         Box(Modifier.weight(1f)) { ListPane(m, out, if (m.tab == Tab.MAP) Tab.LARGEST else m.tab) }
                     }
-                    Details(m, out, onBin)
+                    Details(m, out, onBin, onMore)
                     Spacer(Modifier.height(8.dp))
                 }
             }
             if (!wide) {
-                Details(m, out, onBin)
+                Details(m, out, onBin, onMore)
                 Tabs(m.tab, Tab.entries) { m.tab = it; if (it == Tab.TOOLS) m.selected = null }
             }
         }
@@ -339,7 +386,7 @@ private fun SearchBar(m: Model, onFilter: () -> Unit, onClose: () -> Unit) {
             keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions { manager.clearFocus() },
             decorationBox = { field ->
-                Box(Modifier.clip(RoundedCornerShape(12.dp)).background(c.panel).heightIn(min = 44.dp).padding(horizontal = 14.dp), Alignment.CenterStart) {
+                Box(Modifier.clip(RoundedCornerShape(12.dp)).background(c.card).heightIn(min = 44.dp).padding(horizontal = 14.dp), Alignment.CenterStart) {
                     if (m.query.isEmpty()) Dim("Name, .mp4, >100mb", size = 17, lines = 1)
                     field()
                 }
@@ -382,6 +429,10 @@ private fun Summary(m: Model, onUnreadable: () -> Unit) {
                 Modifier.weight(1f).padding(start = 10.dp), 14, 1,
             )
             val missed = remember(a) { s.tree.read { s.tree.unreadable.size } }
+            if (m.tab == Tab.MAP && !m.scanning) {
+                IconButton(Glyph.FEWER_BLOCKS, "Fewer subfolders", m.detail > 0) { m.useDetail(m.detail - 1) }
+                IconButton(Glyph.MORE_BLOCKS, "More subfolders", m.detail < DETAILS - 1) { m.useDetail(m.detail + 1) }
+            }
             if (missed > 0 && !m.scanning) Box(Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onUnreadable).padding(horizontal = 6.dp), Alignment.Center) {
                 Dim("$missed not read")
             }
@@ -402,7 +453,7 @@ private fun MapPane(m: Model) {
     val a = m.analysis
     val name = m.session?.let { s -> remember(m.view, s) { s.tree.read { s.tree.name(m.view) } } }.orEmpty()
     MapView(
-        m.frame, m.selected, "Map of $name. The Largest tab lists the same files as text.",
+        m.frame, m.pictures, m.selected, "Map of $name. The Largest tab lists the same files as text.",
         m::setArea, { m.selected = it }, m::go, { m.up() }, Modifier.fillMaxSize().padding(horizontal = 6.dp),
     )
     if (!m.scanning && a != null && a.total.bytes == 0L) Empty(m)
@@ -420,9 +471,9 @@ private fun Empty(m: Model) = Column(Modifier.fillMaxSize().padding(32.dp), Arra
 @Composable
 private fun Tabs(on: Tab, tabs: List<Tab>, pick: (Tab) -> Unit) {
     val c = LocalColors.current
-    Row(Modifier.fillMaxWidth().padding(12.dp, 8.dp).clip(RoundedCornerShape(14.dp)).background(c.panel).padding(4.dp)) {
+    Row(Modifier.fillMaxWidth().padding(12.dp, 8.dp).clip(RoundedCornerShape(14.dp)).background(c.card).padding(4.dp)) {
         for (t in tabs) Box(
-            Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(11.dp)).background(if (t == on) c.raised else c.panel)
+            Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(11.dp)).background(if (t == on) c.raised else Color.Transparent)
                 .selectable(t == on, role = Role.Tab) { pick(t) },
             Alignment.Center,
         ) {
@@ -443,7 +494,7 @@ private fun ListPane(m: Model, out: Outside, tab: Tab) {
         items(a.largest, key = { it }) { i ->
             val row = remember(i, s, m.metric) { t.read { Row4(t.name(i), if (t.has(i, Flag.APP)) "Installed app" else t.path(t.parent[i]).removePrefix(s.place.volume.dir.path + "/"), t.bytes(i, m.metric), t.category(i)) } }
             Row(
-                Modifier.fillMaxWidth().background(if (m.selected == i) c.raised else c.canvas).clickable(role = Role.Button) { m.selected = i }.padding(16.dp, 10.dp),
+                Modifier.fillMaxWidth().background(if (m.selected == i) c.raised else Color.Transparent).clickable(role = Role.Button) { m.selected = i }.padding(16.dp, 10.dp),
                 Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(12.dp).clip(CircleShape).background(c.of(row.cat)))
@@ -455,7 +506,27 @@ private fun ListPane(m: Model, out: Outside, tab: Tab) {
             }
         }
     } else LazyColumn(Modifier.fillMaxSize()) {
-        items(a.categories, key = { it.first }) { (cat, sum) ->
+        item {
+            Column(Modifier.padding(16.dp, 4.dp, 16.dp, 8.dp), Arrangement.spacedBy(8.dp)) {
+                Choices("Colours show", By.entries.map { it.label to it.name }, { it == m.by.name }) { m.useBy(By.valueOf(it!!)) }
+            }
+        }
+        if (m.by != By.TYPE) items(a.groups, key = { it.first }) { (slot, sum) ->
+            val folder = a.mains.getOrNull(slot).takeIf { m.by == By.FOLDER }
+            val label = if (m.by == By.AGE) AGE_GROUPS[slot].first else folder?.let { f -> remember(f, s) { t.read { t.name(f) } } } ?: "Everything else"
+            Column(Modifier.fillMaxWidth().clickable(folder != null || m.by == By.AGE, role = Role.Button) {
+                if (folder != null) m.go(folder)
+                else m.search(Filter.replace(m.query, AGE_GROUPS[slot].second) { it.startsWith("newer:") || it.startsWith("older:") || it.startsWith("age:") })
+                m.tab = Tab.MAP
+            }.padding(16.dp, 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Txt(label, Modifier.weight(1f), 16, lines = 1)
+                    Dim(plural(sum.files, "item", "items"))
+                    Txt(formatBytes(sum.bytes), Modifier.padding(start = 12.dp))
+                }
+                Bar(sum.bytes.toFloat() / a.total.bytes, Modifier.padding(top = 8.dp), c.slot(m.by, slot))
+            }
+        } else items(a.categories, key = { it.first.name }) { (cat, sum) ->
             Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Show only ${cat.label}") {
                 m.search(Filter.replace(m.query, "type:${cat.keyword}") { it.startsWith("type:") })
                 m.tab = Tab.MAP
@@ -480,10 +551,10 @@ private fun ListPane(m: Model, out: Outside, tab: Tab) {
 
 private class Row4(val name: String, val where: String, val bytes: Long, val cat: Category)
 
-private class Info(val name: String, val path: String, val bytes: Long, val lines: List<String>, val dir: Boolean, val app: Boolean, val virtual: Boolean)
+private class Info(val cat: Category, val name: String, val path: String, val bytes: Long, val lines: List<String>, val dir: Boolean, val app: Boolean, val virtual: Boolean)
 
 @Composable
-private fun Details(m: Model, out: Outside, onBin: (Int) -> Unit) {
+private fun Details(m: Model, out: Outside, onBin: (Int) -> Unit, onMore: (Int) -> Unit) {
     val s = m.session ?: return
     val c = LocalColors.current
     var last by remember(s) { mutableStateOf<Int?>(null) }
@@ -512,11 +583,12 @@ private fun Details(m: Model, out: Outside, onBin: (Int) -> Unit) {
                         add("File size ${formatBytes(t.size[node])}, on disk ${formatBytes(t.alloc[node])}")
                     if (path.isNotEmpty()) add(path)
                 }
-                Info(t.name(node), path, b, lines, t.isDir(node), app, t.has(node, Flag.VIRTUAL))
+                Info(t.category(node), t.name(node), path, b, lines, t.isDir(node), app, t.has(node, Flag.VIRTUAL))
             }
         }
-        Column(Modifier.fillMaxWidth().padding(12.dp, 8.dp, 12.dp, 0.dp).clip(RoundedCornerShape(16.dp)).background(c.panel).padding(16.dp, 12.dp, 8.dp, 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.fillMaxWidth().padding(12.dp, 8.dp, 12.dp, 0.dp).clip(RoundedCornerShape(16.dp)).background(c.card).padding(16.dp, 12.dp, 8.dp, 12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (m.showPictures && !info.dir) Preview(out, info.path, info.cat, 76)
                 Column(Modifier.weight(1f)) {
                     Txt(info.name, size = 16, bold = true, lines = 2)
                     Txt(formatBytes(info.bytes), size = 20, bold = true)
@@ -532,7 +604,7 @@ private fun Details(m: Model, out: Outside, onBin: (Int) -> Unit) {
                     Action("Share", Glyph.SHARE) { out.share(info.path) }
                 }
                 if (remember(node, m.analysis) { m.canBin(node) }) Action("Bin", Glyph.BIN) { onBin(node) }
-                if (!info.app && !info.virtual) Action("Copy", Glyph.COPY) { out.copy(info.path) }
+                if (!info.app && !info.virtual) Action("More", Glyph.MORE) { onMore(node) }
             }
         }
     }
@@ -542,7 +614,7 @@ private fun Details(m: Model, out: Outside, onBin: (Int) -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Choices(title: String, options: List<Pair<String, String?>>, isOn: (String?) -> Boolean, pick: (String?) -> Unit) {
+fun Choices(title: String, options: List<Pair<String, String?>>, isOn: (String?) -> Boolean, pick: (String?) -> Unit) {
     Txt(title, size = 15, bold = true)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((label, value) in options) Chip(label, isOn(value)) { pick(value) }
@@ -567,14 +639,17 @@ private fun FilterSheet(m: Model, close: () -> Unit) {
 }
 
 @Composable
-private fun SettingsSheet(m: Model, out: Outside) {
-    Choices("Theme", listOf("Same as phone" to "0", "Light" to "1", "Dark" to "2"), { it == "${m.theme.ordinal}" }) { m.useTheme(Theme.entries[it!!.toInt()]) }
+private fun SettingsSheet(m: Model, out: Outside, onUpdate: () -> Unit) {
+    LookSettings(m)
     Choices("Show sizes as", listOf("Space on disk" to "0", "File size" to "1"), { it == "${m.metric.ordinal}" }) { m.useMetric(Metric.entries[it!!.toInt()]) }
-    Choices("Remember scans, to see what changed", listOf("On" to "1", "Off" to "0"), { it == if (m.remember) "1" else "0" }) { m.useHistory(it == "1") }
+    OnOff("Warn when storage is nearly full", m.watching) { m.useWatch(it); if (it) out.askToNotify() }
+    OnOff("Remember scans, to see what changed", m.remember, m::useHistory)
     Button("Forget earlier scans") { m.forgetScans() }
     Txt("Installed apps", size = 15, bold = true)
     Dim(if (m.usageAccess) "Included when you scan internal storage." else "Not included. They need usage access, which you can turn on in Settings.", size = 14)
     Button(if (m.usageAccess) "Change in Settings" else "Open Settings", onClick = out::askUsageAccess)
+    Txt("Updates", size = 15, bold = true)
+    Button("Check for updates", icon = Glyph.DOWNLOAD, onClick = onUpdate)
     Dim("SauravScope ${BuildConfig.VERSION_NAME} by Saurav Tiwari", Modifier.padding(top = 8.dp))
 }
 

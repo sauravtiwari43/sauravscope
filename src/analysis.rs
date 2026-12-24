@@ -4,6 +4,7 @@
 
 use crate::category::{CATEGORY_COUNT, Category};
 use crate::filter::Filter;
+use crate::paint::{AGES, age};
 use crate::tree::{Metric, NodeId, ROOT, Tree, flag};
 use parking_lot::RwLock;
 use std::cmp::Reverse;
@@ -32,6 +33,7 @@ pub struct Analysis {
     /// Totals for the current view, after filtering.
     pub total: Sum,
     pub categories: [Sum; CATEGORY_COUNT],
+    pub ages: [Sum; AGES],
     /// Largest first: name without dot, type, totals.
     pub extensions: Vec<(String, Category, Sum)>,
     pub largest: Vec<NodeId>,
@@ -81,7 +83,8 @@ pub fn analyse(tree: &RwLock<Tree>, filter: &Filter, view: NodeId, metric: Metri
             if st & IN_VIEW == 0 {
                 continue;
             }
-            for s in [&mut out.total, &mut out.categories[node.cat as usize], &mut exts[node.ext as usize]] {
+            let old = &mut out.ages[age(node.mtime, now) as usize];
+            for s in [&mut out.total, &mut out.categories[node.cat as usize], &mut exts[node.ext as usize], old] {
                 s.bytes += bytes;
                 s.files += 1;
             }

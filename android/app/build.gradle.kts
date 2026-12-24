@@ -19,8 +19,9 @@ android {
         applicationId = "com.sauravtiwari.sauravscope"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        // Tests of the update button pretend to be an older version.
+        versionCode = providers.gradleProperty("testCode").getOrElse("3").toInt()
+        versionName = providers.gradleProperty("testVersion").getOrElse("0.3.0")
     }
     signingConfigs {
         if (!releaseKey.isEmpty) create("release") {
@@ -43,6 +44,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
+    // The fonts the desktop app uses too, with their licences.
+    sourceSets["main"].assets.srcDir("../../assets/fonts")
     buildFeatures {
         compose = true
         buildConfig = true

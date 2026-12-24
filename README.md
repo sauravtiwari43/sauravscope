@@ -70,6 +70,12 @@ The disk image is then in `dist`. Set `SIGN_IDENTITY` to sign with an Apple Deve
 
 - **Live treemap.** Folders nest inside folders. Items too small to draw are merged into one "small items" block, so the picture always adds up.
 - **Animated zoom and layout.** Follows the "Animation effects" setting in Windows or "Reduce motion" on a Mac, or choose Full or Reduced in Settings.
+- **Nine looks.** Classic, Acrylic glass, Tinted glass, Aurora, Neon, Ocean, Sunset, Forest and Pastel, with a slider for how much shows through the glass. A colour-blind friendly option works with all of them.
+- **Colours that mean something.** Colour the map by file type, by main folder, or by age.
+- **Your font.** The system's own, Inter, Roboto, Open Sans, Poppins or Montserrat.
+- **More or fewer subfolders.** The - and + buttons change how deep the map goes. The path under the mouse lights up as you move.
+- **Pictures as thumbnails**, if you turn it on. Online-only photos are never downloaded for it.
+- **Find any file from any app.** Choose a shortcut in Settings, press it anywhere, type part of a name, and show the file in Explorer or Finder.
 - **Search and filters.** By name, extension, type, size, age and online-only status. The map, totals and side panel all follow the filter.
 - **Side panel.** Details of the selected item, file types (click one to filter), and the 100 largest files.
 - **Duplicate files.** Compares contents, not just names. Choose copies yourself or select all but the oldest; one copy always stays.
@@ -77,8 +83,11 @@ The disk image is then in `dist`. Set `SIGN_IDENTITY` to sign with an Apple Deve
 - **What changed.** Compares with an earlier scan of the same place and shows where space was used or freed.
 - **Save as spreadsheet.** A CSV list of everything in the open folder, or of what matches the filter, for Excel and other apps.
 - **Space on disk or file size.** Compressed, sparse and online-only files can take far less space than their size.
-- **Recycle Bin or Trash only.** Deleting always asks first. If the item cannot go there, nothing is deleted.
-- **Dark and light themes**, following the system by default.
+- **Safe deleting.** Items go to the Recycle Bin or Trash, after asking. If one cannot go there, nothing is deleted. "Delete permanently" is a separate choice in the right-click menu and always asks. Folders the system needs are protected from both.
+- **Drag files out** to a folder or another app. They are copied, never moved.
+- **Low space warnings**, if you turn them on: an icon in the tray or menu bar watches your drives and tells you which folder grew.
+- **Updates from inside the app.** Settings, Check for updates.
+- **Dark and light**, following the system by default.
 
 The four tools are under the wrench button, once a scan has finished.
 
@@ -97,6 +106,21 @@ The four tools are under the wrench button, once a scan has finished.
 
 Conditions combine: `type:video >1gb older:1y`.
 
+## Search from any app
+
+Turn on "Search files from any app" in Settings and choose the shortcut. SauravScope then keeps a small icon in the tray or menu bar, and a list of file names so that answers come at once. The list stays on this computer and is refreshed quietly from time to time.
+
+In the search window: Enter shows the file in Explorer or Finder, Ctrl+Enter opens it, Ctrl+C copies its path, Delete moves it to the Recycle Bin after asking, Esc closes the window. The filters above work here too, such as `trip .mp4 >100mb`.
+
+## Scan from Explorer or Finder
+
+- **Windows:** turn on "Scan with SauravScope" in Settings, then right-click a folder or drive. On Windows 11 it is under "Show more options".
+- **Mac:** right-click a folder, then Services, "Scan with SauravScope". If it is missing, turn it on in System Settings, Keyboard, Keyboard Shortcuts, Services.
+
+## Updates and privacy
+
+SauravScope contacts the internet only when you press Check for updates. It then asks GitHub for the latest release, shows what is new, and downloads it if you agree. The download must match the checksum GitHub lists, or it is thrown away. Nothing about you or your files is sent.
+
 ## Shortcuts
 
 | Keys | Action |
@@ -114,6 +138,7 @@ Conditions combine: `type:video >1gb older:1y`.
 | Ctrl+E | Show it in Explorer |
 | Ctrl+C | Copy its path |
 | Delete | Move it to the Recycle Bin, after asking |
+| Shift+Delete | Delete it permanently, after asking |
 | F5 | Scan again |
 | Ctrl+B | Show or hide the side panel |
 | Ctrl+O | Choose a folder |
@@ -152,7 +177,10 @@ Known limits: extra data streams and the file system's own records are not count
 | `src/analysis.rs`, `src/filter.rs` | Filters, totals, largest files |
 | `src/dupes.rs`, `src/cleanup.rs`, `src/history.rs`, `src/export.rs` | Duplicates, clean-up ideas, earlier scans, spreadsheet |
 | `src/layout.rs` | Treemap geometry |
-| `src/map.rs` | Drawing and animation |
+| `src/map.rs`, `src/theme.rs`, `src/paint.rs`, `src/pictures.rs` | Drawing and animation, looks, what colours mean, thumbnails |
+| `src/finder.rs`, `src/index.rs`, `src/shortcut.rs` | Search from any app |
+| `src/background.rs`, `src/background/`, `src/watch.rs` | Tray or menu bar icon, low space warnings |
+| `src/update.rs` | Finding, checking and installing updates |
 | `src/app.rs`, `src/app/`, `src/home.rs` | Window, panels, input |
 | `src/os.rs`, `src/os/` | Drives, file manager, Recycle Bin or Trash, per system |
 | `src/tour.rs` | Scripted interface checks, only with `--features tour` |
@@ -163,4 +191,4 @@ The interface uses [egui](https://github.com/emilk/egui): pure Rust, drawn on th
 
 ## License
 
-SauravScope, including the Android app, is free to use, change and share under the [MIT License](LICENSE). The libraries it includes keep their own licences, listed in `THIRD-PARTY-LICENSES.txt`.
+SauravScope, including the Android app, is free to use, change and share under the [MIT License](LICENSE). The libraries and fonts it includes keep their own licences, listed in `THIRD-PARTY-LICENSES.txt`.

@@ -3,7 +3,6 @@
 //! `TOUR` names the script, one step per line; `TOUR_OUT` is the folder for
 //! pictures (PPM) and frame times. Real mouse and keyboard input is ignored.
 
-use crate::app::App;
 use eframe::egui::{
     Context, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, RawInput, ScreenshotCallback,
     TouchPhase, Ui, ViewportCommand, pos2, vec2,
@@ -15,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 pub struct Tour {
-    app: App,
+    app: Box<dyn eframe::App>,
     steps: VecDeque<String>,
     until: Instant,
     pending: Vec<Event>,
@@ -35,7 +34,7 @@ pub fn off_screen(mut options: eframe::NativeOptions) -> eframe::NativeOptions {
 }
 
 impl Tour {
-    pub fn new(app: App) -> Tour {
+    pub fn new(app: Box<dyn eframe::App>) -> Tour {
         let script = std::fs::read_to_string(std::env::var("TOUR").expect("TOUR")).expect("script");
         Tour {
             app,
@@ -94,6 +93,7 @@ impl Tour {
                         "Ctrl" => modifiers = modifiers | Modifiers::CTRL | Modifiers::COMMAND,
                         "Cmd" => modifiers = modifiers | Modifiers::MAC_CMD | Modifiers::COMMAND,
                         "Alt" => modifiers |= Modifiers::ALT,
+                        "Shift" => modifiers |= Modifiers::SHIFT,
                         k => key = Key::from_name(k),
                     }
                 }

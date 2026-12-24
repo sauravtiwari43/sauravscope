@@ -60,7 +60,14 @@ enum class Glyph(d: String) {
     CHECK("M5 12.5l4.5 4.5L19 7.5"),
     BROOM("M19.5 4.5L13 11M9.5 9l5.5 5.5L12 20L4 12zM8 16l2 -2.3"),
     HISTORY("M4.5 9a8 8 0 1 1 -.5 3M4 4.5V9h4.5M12 7.5V12l3 2"),
-    SAVE("M4 4h12.5L20 7.5V20H4zM8 4v5h7V4M7.5 20v-6.5h9V20");
+    SAVE("M4 4h12.5L20 7.5V20H4zM8 4v5h7V4M7.5 20v-6.5h9V20"),
+    MORE_BLOCKS("M12 5v14M5 12h14"),
+    FEWER_BLOCKS("M5 12h14"),
+    MAP("M4 4h9v16H4zM16 4h4v7h-4zM16 14h4v6h-4z"),
+    MORE("M4.5 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M17.5 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"),
+    DOWNLOAD("M12 4v11M7 10.5l5 5 5-5M5 20h14"),
+    ERASE("M4 12l6-6h10v12H10zM12.5 9.5l5 5M17.5 9.5l-5 5"),
+    DUPLICATE("M4 4h10v10H4zM10 14v6h10V10h-6");
 
     val path by lazy { PathParser().parsePathString(d).toPath() }
 }
@@ -86,7 +93,7 @@ fun Txt(
 ) = BasicText(
     text,
     modifier,
-    TextStyle(color, size.sp, if (bold) FontWeight.SemiBold else FontWeight.Normal, lineHeight = (size * 1.35f).sp, fontFeatureSettings = "tnum"),
+    TextStyle(color, size.sp, if (bold && LocalType.current.system) FontWeight.SemiBold else FontWeight.Normal, fontFamily = if (bold) LocalType.current.strong else LocalType.current.family, lineHeight = (size * 1.35f).sp, fontFeatureSettings = "tnum"),
     overflow = TextOverflow.Ellipsis,
     maxLines = lines,
 )
@@ -146,7 +153,7 @@ fun Chip(text: String, on: Boolean, onClick: () -> Unit) {
 
 @Composable
 fun Card(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) = Column(
-    modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LocalColors.current.panel)
+    modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LocalColors.current.card)
         .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier).padding(16.dp),
     content = content,
 )

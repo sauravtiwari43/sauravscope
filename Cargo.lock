@@ -2089,7 +2089,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "sauravscope"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "libc",
@@ -2097,6 +2097,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "parking_lot",
+ "raw-window-handle",
  "rfd",
  "windows 0.101.0",
  "windows-core 0.101.0",

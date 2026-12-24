@@ -56,6 +56,41 @@ export HOME="$out/profile" TOUR_OUT="$out"
 mkdir -p "$HOME"
 TOUR="$out/home.txt" target/tour/release/sauravscope
 TOUR="$out/map.txt" target/tour/release/sauravscope "$demo"
+cat > "$out/look.txt" <<END
+wait 3
+shot SHOT
+END
+prefs="$HOME/Library/Application Support/SauravScope"
+mkdir -p "$prefs"
+for look in Acrylic Tinted Aurora Neon Ocean Sunset Forest Pastel; do
+  printf 'skin=%s\nhistory=off\n' "$look" > "$prefs/settings.txt"
+  sed "s/SHOT/look-$look/" "$out/look.txt" > "$out/one.txt"
+  TOUR="$out/one.txt" target/tour/release/sauravscope "$demo"
+done
+rm -f "$prefs/settings.txt"
+
+# The finished app itself: real glass, menu bar copy, Finder service.
+app="$PWD/target/macos/image/SauravScope.app/Contents/MacOS/SauravScope"
+if [ -x "$app" ]; then
+  printf 'skin=Acrylic\nclear=60\nhistory=off\nanywhere=on\nwatch=on\n' > "$prefs/settings.txt"
+  "$app" "$demo" & window=$!
+  sleep 8
+  screencapture -x "$out/real-glass.png" || true
+  kill $window || true
+  "$app" --background & quiet=$!
+  sleep 6
+  if kill -0 $quiet; then echo "CHECK menu bar copy runs: yes"; else echo "CHECK menu bar copy runs: NO"; fi
+  screencapture -x "$out/real-menu-bar.png" || true
+  "$app" --stop
+  sleep 3
+  if kill -0 $quiet 2> /dev/null; then echo "CHECK it ends when asked: NO"; kill $quiet; else echo "CHECK it ends when asked: yes"; fi
+  "$app" --search trip & finder=$!
+  sleep 5
+  screencapture -x "$out/real-search.png" || true
+  "$app" --search
+  sleep 2
+  if kill -0 $finder 2> /dev/null; then echo "CHECK shortcut again closes search: NO"; kill $finder; else echo "CHECK shortcut again closes search: yes"; fi
+fi
 python3 - "$out" <<'END'
 import struct, sys, zlib
 from pathlib import Path
