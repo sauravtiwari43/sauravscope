@@ -1,0 +1,53 @@
+# Tests SauravScope on Apple and Intel Macs, then builds the app.
+# Results are under "Artifacts" on the run's page.
+name: macOS
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update
+      - run: cargo test --release --locked
+      - name: Scan the whole startup disk
+        run: cargo test --release --locked --test scan -- --ignored --nocapture
+
+  app:
+    needs: test
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update
+      - run: bash installer/macos/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SauravScope-macOS
+          path: dist/*macos*
+          if-no-files-found: error
+      # Pictures help a person check the look; the app is fine without them.
+      - name: Take pictures of the app
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bash installer/macos/screens.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Pictures
+          path: target/screens/*.png
+          if-no-files-found: warn

@@ -1,0 +1,3 @@
+* text=auto
+# Scripts for the Mac must keep Unix line endings.
+*.sh text eol=lf

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>SauravScope</string>
+	<key>CFBundleDisplayName</key><string>SauravScope</string>
+	<key>CFBundleIdentifier</key><string>com.sauravtiwari.sauravscope</string>
+	<key>CFBundleExecutable</key><string>SauravScope</string>
+	<key>CFBundleIconFile</key><string>SauravScope</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleShortVersionString</key><string>@VERSION@</string>
+	<key>CFBundleVersion</key><string>@VERSION@</string>
+	<key>LSMinimumSystemVersion</key><string>11.0</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSDesktopFolderUsageDescription</key><string>To show what takes space on your Desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key><string>To show what takes space in Documents.</string>
+	<key>NSDownloadsFolderUsageDescription</key><string>To show what takes space in Downloads.</string>
+	<key>NSRemovableVolumesUsageDescription</key><string>To show what takes space on this disk.</string>
+	<key>NSNetworkVolumesUsageDescription</key><string>To show what takes space on this network disk.</string>
+	<key>NSFileProviderDomainUsageDescription</key><string>To show what takes space in this cloud folder. Nothing is downloaded.</string>
+</dict>
+</plist>
