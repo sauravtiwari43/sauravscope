@@ -113,7 +113,12 @@ fn small_picture_of_an_image() {
     let middle = &px[(h / 2 * w + w / 2) * 4..][..4];
     assert_eq!(middle[3], 255);
     assert!(px[..4].iter().all(|&v| v == 0), "corners are see-through: {:?}", &px[..4]);
+}
+
+#[test]
+fn no_picture_of_something_else() {
     assert!(os::picture(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"), 256).is_none());
+    assert!(os::picture("/no/such/picture.png", 256).is_none());
 }
 
 #[test]

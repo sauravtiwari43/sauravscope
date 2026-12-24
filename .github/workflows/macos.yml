@@ -35,6 +35,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update
       - run: cargo test --release --locked --no-fail-fast
+      - name: Show why something crashed
+        if: failure()
+        run: python3 installer/macos/crashes.py
       - name: Scan the whole startup disk
         run: cargo test --release --locked --test scan -- --ignored --nocapture
 
