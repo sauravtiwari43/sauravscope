@@ -12,6 +12,8 @@ Get the latest files from the [Releases page](https://github.com/sauravtiwari43/
 | Mac | `SauravScope-<version>-macos.dmg` | `SauravScope-<version>-macos-portable.zip` |
 | Android | `SauravScope-<version>.apk` | |
 
+Version 0.3.0 for the Mac is still being tested. Until it is added, Mac users can take [0.2.0](https://github.com/sauravtiwari43/sauravscope/releases/tag/v0.2.0).
+
 The Android app has its own code and guide in [`android/`](android/README.md). The rest of this page is about Windows and the Mac.
 
 ## Install on Windows
