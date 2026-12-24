@@ -119,25 +119,29 @@ mod tests {
         t
     }
 
+    fn at(t: &Tree, path: &str) -> NodeId {
+        t.find(&path.split('/').map(str::to_owned).collect::<Vec<_>>())
+    }
+
     #[test]
     fn groups() {
         let t = tree();
-        let at = |p| t.locate(p).unwrap();
+        let at = |p| at(&t, p);
         let mains = main_folders(&t, ROOT);
-        assert_eq!(mains, [at("r\\big"), at("r\\small")]);
+        assert_eq!(mains, [at("big"), at("small")]);
         let of = |p, by| paint(&t, by, ROOT, &mains, at(p), 1000 + 400 * DAY);
-        assert_eq!(of("r\\small\\a.zip", By::Folder), Paint::Folder(1));
-        assert_eq!(of("r\\loose.txt", By::Folder), Paint::Folder(SLOTS as u8));
-        assert_eq!(of("r\\big\\film.mp4", By::Type), Paint::Type(Category::Video));
-        assert_eq!(of("r\\big\\film.mp4", By::Age), Paint::Age(3));
-        assert_eq!(main_paint(&t, By::Type, at("r\\big"), Metric::OnDisk, 0), Paint::Type(Category::Video));
+        assert_eq!(of("small/a.zip", By::Folder), Paint::Folder(1));
+        assert_eq!(of("loose.txt", By::Folder), Paint::Folder(SLOTS as u8));
+        assert_eq!(of("big/film.mp4", By::Type), Paint::Type(Category::Video));
+        assert_eq!(of("big/film.mp4", By::Age), Paint::Age(3));
+        assert_eq!(main_paint(&t, By::Type, at("big"), Metric::OnDisk, 0), Paint::Type(Category::Video));
     }
 
     #[test]
     fn age_groups_match_their_filters() {
         use crate::filter::Filter;
         let t = tree();
-        let film = t.locate("r\\big\\film.mp4").unwrap();
+        let film = at(&t, "big/film.mp4");
         for days in [0, 29, 31, 179, 181, 364, 366, 1094, 1096, 9000] {
             let now = 1000 + days * DAY + 10;
             let group = age(1000, now) as usize;
