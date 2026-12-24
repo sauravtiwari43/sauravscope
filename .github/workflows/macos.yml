@@ -1,6 +1,6 @@
 # Tests SauravScope on Apple and Intel Macs, then builds the app.
 # Results are under "Artifacts" on the run's page. For a version tag such as
-# v0.1.0 it also starts a draft release with the Mac downloads.
+# v0.1.0 it also adds the Mac downloads to the release.
 name: macOS
 
 on:
@@ -13,6 +13,11 @@ on:
 
 permissions:
   contents: read
+
+# A tag on the same commit replaces the run for the branch.
+concurrency:
+  group: macos-${{ github.sha }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -65,10 +70,11 @@ jobs:
         with:
           name: SauravScope-macOS
           path: files
-      - name: Start a draft release with the Mac downloads
+      - name: Add the Mac downloads to the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" files/* --verify-tag --draft \
-            --title "SauravScope ${GITHUB_REF_NAME#v}"
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "SauravScope ${GITHUB_REF_NAME#v}"
+          gh release upload "$GITHUB_REF_NAME" files/* --clobber
