@@ -1,6 +1,6 @@
 //! Windows integration: drives, Explorer, Recycle Bin, motion setting.
 
-use super::{Drive, DriveKind};
+use super::{Drive, DriveKind, Places};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -26,6 +26,50 @@ pub const ERROR_ACCESS_DENIED: &[u32] = &[5];
 pub fn settings_dir() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join("SauravScope"))
 }
+
+pub fn places() -> Places {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let downloads = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok().and_then(|p| {
+            let s = p.to_string().ok();
+            CoTaskMemFree(Some(p.as_ptr().cast()));
+            s
+        })
+    };
+    let local = var("LOCALAPPDATA");
+    Places {
+        downloads,
+        temp: local.iter().flat_map(|l| [format!(r"{l}\Temp"), format!(r"{l}\CrashDumps")]).collect(),
+        apps: ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "APPDATA", "LOCALAPPDATA"]
+            .into_iter()
+            .filter_map(var)
+            .collect(),
+    }
+}
+
+/// Folders where files share storage under several names, so only their total is
+/// the same from one scan to the next.
+pub fn shared_storage() -> Vec<String> {
+    std::env::var("SystemRoot").into_iter().collect()
+}
+
+/// Opens a file for reading, but never fetches one from the cloud.
+pub fn open_local(path: &str) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_NO_RECALL.0 | FILE_FLAG_SEQUENTIAL_SCAN.0)
+        .open(path)?;
+    let cloud = FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    if f.metadata()?.file_attributes() & cloud.0 != 0 {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    Ok(f)
+}
+
+/// Asks the system to keep this thread from fetching cloud files. On Windows
+/// `open_local` already sees to it.
+pub fn never_download() {}
 
 /// Whether a scan of `root` covers a whole drive.
 pub fn is_drive(root: &str) -> bool {
@@ -172,6 +216,17 @@ pub fn recycle(path: String, done: impl FnOnce(Result<(), String>) + Send + 'sta
     on_shell_thread(move || {
         let r = recycle_now(&path);
         done(r);
+    });
+}
+
+/// Moves items one after another. `ready` has the last word on each.
+pub fn recycle_all(
+    paths: Vec<String>,
+    ready: impl Fn(usize) -> Result<(), String> + Send + 'static,
+    done: impl FnOnce(Vec<Result<(), String>>) + Send + 'static,
+) {
+    on_shell_thread(move || {
+        done(paths.iter().enumerate().map(|(i, p)| ready(i).and_then(|_| recycle_now(p))).collect());
     });
 }
 

@@ -14,6 +14,8 @@ make "Projects/app/data.sqlite" 22000000
 make "Projects/app/main.swift" 40000
 make "Projects/Installer.dmg" 30000000
 make "Music/Song.m4a" 12000000
+cp "$demo/Movies/Birthday.mov" "$demo/Projects/Birthday copy.mov"
+touch -t 202401011200 "$demo/Movies/Birthday.mov"
 cat > "$out/home.txt" <<END
 wait 3
 shot 1-home
@@ -32,6 +34,21 @@ wait 1
 key Cmd+/
 wait 1
 shot 5-shortcuts
+key Escape
+wait 1
+click 1108 24
+wait 1
+shot 6-tools
+click 950 62
+wait 3
+shot 7-duplicates
+key Escape
+wait 1
+click 1108 24
+wait 1
+click 950 98
+wait 2
+shot 8-clean-up
 END
 cargo build --release --locked --features tour --target-dir target/tour
 # Preferences go to a folder of their own.

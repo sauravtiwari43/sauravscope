@@ -56,7 +56,11 @@ enum class Glyph(d: String) {
     COPY("M9 9h9a1 1 0 0 1 1 1v9a1 1 0 0 1 -1 1H9a1 1 0 0 1 -1 -1V10a1 1 0 0 1 1 -1M5 15H4V5a1 1 0 0 1 1 -1h9v1"),
     ZOOM("M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7 -7"),
     INFO("M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0M12 11v5M12 7.8v.4"),
-    NEXT("M9 5l7 7 -7 7");
+    NEXT("M9 5l7 7 -7 7"),
+    CHECK("M5 12.5l4.5 4.5L19 7.5"),
+    BROOM("M19.5 4.5L13 11M9.5 9l5.5 5.5L12 20L4 12zM8 16l2 -2.3"),
+    HISTORY("M4.5 9a8 8 0 1 1 -.5 3M4 4.5V9h4.5M12 7.5V12l3 2"),
+    SAVE("M4 4h12.5L20 7.5V20H4zM8 4v5h7V4M7.5 20v-6.5h9V20");
 
     val path by lazy { PathParser().parsePathString(d).toPath() }
 }

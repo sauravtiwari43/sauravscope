@@ -18,6 +18,8 @@ pub struct Settings {
     pub motion: Motion,
     pub metric: Metric,
     pub sidebar: bool,
+    /// Keep sizes from each scan, to compare later ones with.
+    pub history: bool,
     pub recent: Vec<String>,
 }
 
@@ -28,6 +30,7 @@ impl Default for Settings {
             motion: Motion::System,
             metric: Metric::OnDisk,
             sidebar: true,
+            history: true,
             recent: Vec::new(),
         }
     }
@@ -51,6 +54,7 @@ impl Settings {
                 ("motion", "reduced") => s.motion = Motion::Reduced,
                 ("metric", "logical") => s.metric = Metric::Logical,
                 ("sidebar", "off") => s.sidebar = false,
+                ("history", "off") => s.history = false,
                 ("recent", path) if s.recent.len() < MAX_RECENT => s.recent.push(path.to_owned()),
                 _ => {}
             }
@@ -72,7 +76,9 @@ impl Settings {
         };
         let metric = if self.metric == Metric::Logical { "logical" } else { "disk" };
         let sidebar = if self.sidebar { "on" } else { "off" };
-        let mut text = format!("theme={theme}\nmotion={motion}\nmetric={metric}\nsidebar={sidebar}\n");
+        let history = if self.history { "on" } else { "off" };
+        let mut text =
+            format!("theme={theme}\nmotion={motion}\nmetric={metric}\nsidebar={sidebar}\nhistory={history}\n");
         for r in &self.recent {
             text.push_str(&format!("recent={r}\n"));
         }

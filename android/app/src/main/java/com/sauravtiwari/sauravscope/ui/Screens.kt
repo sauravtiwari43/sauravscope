@@ -48,7 +48,7 @@ import com.sauravtiwari.sauravscope.core.*
 import kotlinx.coroutines.delay
 import java.io.File
 
-private enum class Overlay { FILTER, SETTINGS, CONFIRM_BIN, CONFIRM_ERASE, UNREADABLE }
+private enum class Overlay { FILTER, SETTINGS, CONFIRM_BIN, CONFIRM_MANY, CONFIRM_ERASE, UNREADABLE }
 
 @Composable
 fun Root(m: Model, out: Outside) {
@@ -61,6 +61,7 @@ fun Root(m: Model, out: Outside) {
     val screen = when {
         !m.fileAccess -> 0
         showBin -> 2
+        m.session != null && m.tool != null -> 4
         m.session != null -> 3
         else -> 1
     }
@@ -79,6 +80,7 @@ fun Root(m: Model, out: Outside) {
                         onUnreadable = { overlay = Overlay.UNREADABLE },
                         onBin = { node -> toBin = node; overlay = Overlay.CONFIRM_BIN },
                     )
+                    4 -> ToolScreen(m) { overlay = Overlay.CONFIRM_MANY }
                 }
             }
         }
@@ -99,6 +101,20 @@ fun Root(m: Model, out: Outside) {
                 }
             }
         }
+        Sheet(overlay == Overlay.CONFIRM_MANY, close) {
+            val t = m.session?.tree
+            if (t != null) {
+                val rows = remember(m.ticked) { t.read { m.ticked.sortedByDescending { t.alloc[it] }.map { m.placeOf(it) to t.alloc[it] } } }
+                Txt("Move ${plural(rows.size, "item", "items")} to the bin?", size = 20, bold = true)
+                Dim("${formatBytes(rows.sumOf { it.second })}. You can put them back from the bin. The space is freed once you empty the bin.", size = 15)
+                for ((where, _) in rows.take(8)) Txt(where, size = 14, lines = 1)
+                if (rows.size > 8) Dim("and ${formatCount(rows.size - 8)} more", size = 14)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button("Cancel", Modifier.weight(1f), onClick = close)
+                    Button("Move to bin", Modifier.weight(1f), Look.DANGER) { close(); m.moveTicked() }
+                }
+            }
+        }
         Sheet(overlay == Overlay.CONFIRM_ERASE, close) {
             val one = toErase.singleOrNull()
             Txt(if (one != null) "Delete “${one.item.origin.name}” for good?" else "Delete ${toErase.size} items for good?", size = 20, bold = true)
@@ -110,6 +126,7 @@ fun Root(m: Model, out: Outside) {
         }
     }
     BackHandler(showBin && overlay == null) { showBin = false }
+    BackHandler(screen == 4 && overlay == null) { m.closeTool() }
     BackHandler(overlay != null) { overlay = null }
 }
 
@@ -124,7 +141,7 @@ private fun BoxScope.NoticeBar(m: Model) {
     AnimatedVisibility(
         n != null, Modifier.align(Alignment.BottomCenter).safeDrawingPadding()
             // Clear of the details panel and its buttons.
-            .padding(16.dp, 0.dp, 16.dp, if (m.session != null && m.selected != null) 310.dp else 84.dp),
+            .padding(16.dp, 0.dp, 16.dp, if (m.session != null && m.tool == null && m.selected != null) 310.dp else 84.dp),
         enter = slideInVertically { it / 2 } + fadeIn(), exit = fadeOut(),
     ) {
         val shown = n ?: last ?: return@AnimatedVisibility
@@ -150,7 +167,7 @@ private fun Welcome(out: Outside) = Column(
 ) {
     Txt("See what fills your phone", size = 30, bold = true)
     Dim("SauravScope draws your storage as a map. The bigger the block, the more space it takes.", size = 16)
-    Dim("To measure your folders it needs access to all files. It reads names and sizes, not contents, and has no internet access.", size = 16)
+    Dim("To measure your folders it needs access to all files. It opens files only when you search for duplicates, and it has no internet access.", size = 16)
     Button("Allow file access", Modifier.fillMaxWidth(), Look.PRIMARY, onClick = out::askFileAccess)
 }
 
@@ -275,13 +292,13 @@ private fun MapScreen(
             Summary(m, onUnreadable)
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    if (wide || m.tab == Tab.MAP) MapPane(m) else ListPane(m, m.tab)
+                    if (wide || m.tab == Tab.MAP) MapPane(m) else ListPane(m, out, m.tab)
                 }
                 if (wide) Column(Modifier.width(340.dp).fillMaxHeight()) {
                     // A phone on its side has room for the list or the details, not both.
                     if (tall || m.selected == null) {
-                        Tabs(if (m.tab == Tab.MAP) Tab.LARGEST else m.tab, listOf(Tab.LARGEST, Tab.TYPES)) { m.tab = it }
-                        Box(Modifier.weight(1f)) { ListPane(m, if (m.tab == Tab.MAP) Tab.LARGEST else m.tab) }
+                        Tabs(if (m.tab == Tab.MAP) Tab.LARGEST else m.tab, listOf(Tab.LARGEST, Tab.TYPES, Tab.TOOLS)) { m.tab = it }
+                        Box(Modifier.weight(1f)) { ListPane(m, out, if (m.tab == Tab.MAP) Tab.LARGEST else m.tab) }
                     }
                     Details(m, out, onBin)
                     Spacer(Modifier.height(8.dp))
@@ -289,7 +306,7 @@ private fun MapScreen(
             }
             if (!wide) {
                 Details(m, out, onBin)
-                Tabs(m.tab, Tab.entries) { m.tab = it }
+                Tabs(m.tab, Tab.entries) { m.tab = it; if (it == Tab.TOOLS) m.selected = null }
             }
         }
     }
@@ -409,13 +426,14 @@ private fun Tabs(on: Tab, tabs: List<Tab>, pick: (Tab) -> Unit) {
                 .selectable(t == on, role = Role.Tab) { pick(t) },
             Alignment.Center,
         ) {
-            Txt(when (t) { Tab.MAP -> "Map"; Tab.LARGEST -> "Largest"; Tab.TYPES -> "Types" }, bold = t == on, color = if (t == on) c.text else c.dim)
+            Txt(when (t) { Tab.MAP -> "Map"; Tab.LARGEST -> "Largest"; Tab.TYPES -> "Types"; Tab.TOOLS -> "Tools" }, bold = t == on, color = if (t == on) c.text else c.dim)
         }
     }
 }
 
 @Composable
-private fun ListPane(m: Model, tab: Tab) {
+private fun ListPane(m: Model, out: Outside, tab: Tab) {
+    if (tab == Tab.TOOLS) return ToolList(m, out)
     val s = m.session ?: return
     val a = m.analysis ?: return
     val c = LocalColors.current
@@ -552,6 +570,8 @@ private fun FilterSheet(m: Model, close: () -> Unit) {
 private fun SettingsSheet(m: Model, out: Outside) {
     Choices("Theme", listOf("Same as phone" to "0", "Light" to "1", "Dark" to "2"), { it == "${m.theme.ordinal}" }) { m.useTheme(Theme.entries[it!!.toInt()]) }
     Choices("Show sizes as", listOf("Space on disk" to "0", "File size" to "1"), { it == "${m.metric.ordinal}" }) { m.useMetric(Metric.entries[it!!.toInt()]) }
+    Choices("Remember scans, to see what changed", listOf("On" to "1", "Off" to "0"), { it == if (m.remember) "1" else "0" }) { m.useHistory(it == "1") }
+    Button("Forget earlier scans") { m.forgetScans() }
     Txt("Installed apps", size = 15, bold = true)
     Dim(if (m.usageAccess) "Included when you scan internal storage." else "Not included. They need usage access, which you can turn on in Settings.", size = 14)
     Button(if (m.usageAccess) "Change in Settings" else "Open Settings", onClick = out::askUsageAccess)

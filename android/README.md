@@ -8,7 +8,7 @@ Needs Android 8.0 or newer.
 
 Copy `SauravScope-<version>.apk` to the phone and open it. Android asks once to allow installs from the app you opened it with, and Play Protect may ask to check an app it has not seen before.
 
-On first start, allow **all files access**. The app reads names, sizes and dates, never file contents, and it has no internet permission.
+On first start, allow **all files access**. A scan reads names, sizes and dates. File contents are read only when you search for duplicates. The app has no internet permission.
 
 To see how much each installed app takes, also turn on **usage access** from the home screen. This is optional.
 
@@ -23,6 +23,15 @@ To see how much each installed app takes, also turn on **usage access** from the
 | Tap a name in the path | Jump to that folder |
 
 The **Largest** tab lists the biggest items in the current folder and **Types** adds them up by kind.
+
+### Tools
+
+The **Tools** tab is ready once a scan has finished. It works on the open folder.
+
+- **Duplicate files** compares contents and lists files of 100 KB or more that are stored more than once. **Select extra copies** keeps the oldest. One copy always stays.
+- **Clean-up ideas** lists old downloads, installers, temporary files and large files unchanged for a year. Nothing is selected for you.
+- **What changed** compares with an earlier scan of the same place. The app keeps folder sizes and files of 1 MB or more from up to 12 scans, in its own private storage. Settings can turn this off or forget them.
+- **Save as spreadsheet** writes a CSV list of the open folder, or of what matches the filter.
 
 ### Search and filters
 
@@ -76,7 +85,7 @@ Google Play allows all files access only for some kinds of app and asks for a de
 
 | Path | What it does |
 |---|---|
-| `core/` | Tree, scanner, filters, layout and bin. Plain Kotlin, covered by the unit tests |
+| `core/` | Tree, scanner, filters, layout, bin and tools. Plain Kotlin, covered by the unit tests |
 | `Storage.kt` | Android's file, volume and app-size calls |
 | `Model.kt` | App state |
 | `ui/` | Screens and the animated map |

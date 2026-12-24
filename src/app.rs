@@ -21,18 +21,37 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+mod tools;
+use tools::{Answer, Page, Tools};
+
 const SIDE_WIDTH: f32 = 312.0;
 
 enum Msg {
     Picked(Option<String>),
     Drives(Vec<Drive>),
-    Analysis { scan: u64, epoch: u64, result: Box<Analysis> },
+    Analysis {
+        scan: u64,
+        epoch: u64,
+        result: Box<Analysis>,
+    },
     Failed(String),
-    Recycled { scan: u64, node: NodeId, name: String, result: Result<(), String> },
+    Recycled {
+        scan: u64,
+        node: NodeId,
+        name: String,
+        result: Result<(), String>,
+    },
+    Tool {
+        scan: u64,
+        answer: Answer,
+    },
+    /// None if the user changed their mind.
+    Exported(Option<Result<String, String>>),
 }
 
 enum Modal {
     Delete { node: NodeId, blocked: Option<String> },
+    DeleteMany(Vec<NodeId>),
     Errors,
     Shortcuts,
 }
@@ -99,6 +118,7 @@ pub struct App {
 
     drives: Option<Vec<Drive>>,
     picking: bool,
+    tools: Tools,
     modal: Option<Modal>,
     toast: Option<Toast>,
     tx: Sender<Msg>,
@@ -142,6 +162,7 @@ impl App {
             next: Next::Keep,
             drives: None,
             picking: false,
+            tools: Tools::default(),
             modal: None,
             toast: None,
             tx,
@@ -185,6 +206,7 @@ impl App {
         self.volume = if os::is_drive(&scan.root) { os::disk_space(&scan.root) } else { None };
         self.scan = Some(scan);
         self.scan_no += 1;
+        self.tools = Tools::default();
         self.view = ROOT;
         self.back.clear();
         self.forward.clear();
@@ -215,6 +237,7 @@ impl App {
     fn close_scan(&mut self, ctx: &Context) {
         self.scan = None;
         self.scan_no += 1;
+        self.tools = Tools::default();
         self.map.clear();
         self.analysis = None;
         self.set_query(String::new());
@@ -255,30 +278,30 @@ impl App {
                 Msg::Failed(text) => self.say(text, true),
                 Msg::Recycled { scan, node, name, result } => match result {
                     Ok(()) => {
-                        if scan == self.scan_no
-                            && let Some(s) = &self.scan
-                        {
-                            let mut t = s.tree().write();
-                            t.remove(node);
-                            let parent = t.node(node).parent;
-                            if t.is_removed(self.view) {
-                                self.view = parent;
-                            }
-                            self.back.retain(|&n| !t.is_removed(n));
-                            self.forward.retain(|&n| !t.is_removed(n));
-                            drop(t);
-                            self.selected = None;
-                            self.stale = true;
-                            self.epoch += 1;
-                            self.next = Next::Refresh;
+                        if scan == self.scan_no {
+                            self.forget(node);
                         }
                         self.say(format!("Moved “{name}” to the {BIN}"), false);
                     }
                     Err(e) => self.say(format!("“{name}” was not deleted. {e}"), true),
                 },
+                Msg::Tool { scan, answer } => {
+                    if scan == self.scan_no {
+                        self.tool_answer(answer);
+                    }
+                }
+                Msg::Exported(result) => {
+                    self.picking = false;
+                    match result {
+                        Some(Ok(text)) => self.say(text, false),
+                        Some(Err(text)) => self.say(text, true),
+                        None => {}
+                    }
+                }
             }
         }
 
+        self.remember_scan();
         let Some(scan) = &self.scan else { return };
         let (version, wide) = {
             let t = scan.tree().read();
@@ -313,6 +336,24 @@ impl App {
         if !done {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+    }
+
+    /// Takes a deleted item out of the map.
+    fn forget(&mut self, node: NodeId) {
+        let Some(s) = &self.scan else { return };
+        let mut t = s.tree().write();
+        t.remove(node);
+        let parent = t.node(node).parent;
+        if t.is_removed(self.view) {
+            self.view = parent;
+        }
+        self.back.retain(|&n| !t.is_removed(n));
+        self.forward.retain(|&n| !t.is_removed(n));
+        drop(t);
+        self.selected = None;
+        self.stale = true;
+        self.epoch += 1;
+        self.next = Next::Refresh;
     }
 
     fn say(&mut self, text: String, bad: bool) {
@@ -477,6 +518,9 @@ impl App {
             self.rescan(ctx);
             return;
         }
+        if hit(Modifiers::COMMAND, Key::S) && self.scan.as_ref().is_some_and(|s| s.is_finished()) {
+            self.export(ctx);
+        }
         if hit(Modifiers::ALT, Key::ArrowLeft) || mac && hit(Modifiers::COMMAND, Key::OpenBracket) {
             self.go_back();
         }
@@ -494,6 +538,8 @@ impl App {
                 ctx.memory_mut(|m| m.surrender_focus(search));
             } else if self.scan.as_ref().is_some_and(|s| !s.is_finished()) {
                 self.scan.as_ref().unwrap().cancel();
+            } else if self.tools.page != Page::Overview {
+                self.tools.page = Page::Overview;
             } else {
                 self.selected = None;
             }
@@ -629,6 +675,7 @@ impl App {
                 if icon_button(ui, glyph::REFRESH, "Scan again (F5)", true).clicked() {
                     act = Some(Act::Rescan);
                 }
+                self.tools_menu(ui);
                 self.filter_menu(ui);
                 self.search_box(ui);
                 ui.add_space(8.0);
@@ -794,6 +841,9 @@ impl App {
             row(ui, "Block size shows", &mut |ui| {
                 pick(ui, &mut s.metric, &[("Space on disk", Metric::OnDisk), ("File size", Metric::Logical)])
             });
+            row(ui, "Remember scans, to see what changed", &mut |ui| {
+                pick(ui, &mut s.history, &[("On", true), ("Off", false)])
+            });
             let metric = s.metric;
             if changed {
                 ctx.set_theme(self.settings.theme);
@@ -807,6 +857,13 @@ impl App {
             ui.separator();
             if menu_item(ui, glyph::FOLDER_OPEN, "Choose a folder", &format!("{MOD}+O"), true) {
                 self.browse(&ctx);
+            }
+            if menu_item(ui, glyph::HISTORY, "Forget earlier scans", "", true) {
+                if let Some(dir) = tools::history_dir() {
+                    sauravscope::history::clear(&dir);
+                }
+                self.tools.forget_history();
+                self.say("Earlier scans forgotten".into(), false);
             }
             if menu_item(ui, glyph::KEYBOARD, "Keyboard shortcuts", "F1", true) {
                 self.modal = Some(Modal::Shortcuts);
@@ -1372,6 +1429,7 @@ impl App {
         let c = Colors::of(ctx);
         let mut close = false;
         let mut go = None;
+        let mut go_all = None;
         let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(22));
         let shown = egui::Modal::new(Id::unique("modal")).frame(frame).show(ctx, |ui| match modal {
             Modal::Shortcuts => {
@@ -1419,6 +1477,54 @@ impl App {
                     os::open_privacy_settings();
                 }
                 close = widgets::plain_button(ui, "Close").clicked();
+            }
+            Modal::DeleteMany(nodes) => {
+                ui.set_width(430.0);
+                let Some(scan) = &self.scan else { return };
+                let t = scan.tree().read();
+                let count = format::plural(nodes.len() as u64, "item", "items");
+                ui.label(RichText::new(format!("Move {count} to the {BIN}?")).font(theme::bold(18.0)));
+                ui.add_space(6.0);
+                Frame::new().fill(c.raised).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(12)).show(
+                    ui,
+                    |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        let bytes: u64 = nodes.iter().map(|&n| t.node(n).alloc).sum();
+                        ui.label(RichText::new(format::bytes(bytes)).font(theme::bold(13.5)));
+                        egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show_rows(
+                            ui,
+                            17.0,
+                            nodes.len(),
+                            |ui, rows| {
+                                for &n in &nodes[rows] {
+                                    let (rect, _) =
+                                        ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::hover());
+                                    let g = elided(ui.painter(), &t.path(n), theme::regular(12.0), c.dim, rect.width());
+                                    ui.painter().galley(rect.min, g, c.dim);
+                                }
+                            },
+                        );
+                    },
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "You can restore them from the {BIN}. The space is freed once you empty it."
+                    ))
+                    .color(c.dim),
+                );
+                ui.add_space(12.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::danger_button(ui, &format!("Move to {BIN}")).clicked() {
+                        go_all = Some(nodes.clone());
+                    }
+                    let cancel = widgets::plain_button(ui, "Cancel");
+                    if ui.memory(|m| m.focused().is_none()) {
+                        cancel.request_focus();
+                    }
+                    close = cancel.clicked();
+                });
             }
             Modal::Delete { node, blocked } => {
                 ui.set_width(430.0);
@@ -1481,6 +1587,10 @@ impl App {
                 let _ = tx.send(Msg::Recycled { scan, node, name, result });
                 repaint.request_repaint();
             });
+            close = true;
+        }
+        if let Some(nodes) = go_all {
+            self.move_all(ctx, &nodes);
             close = true;
         }
         if close || shown.should_close() {
@@ -1579,7 +1689,11 @@ impl eframe::App for App {
                         let inside = Rect::from_min_size(r.min, vec2(SIDE_WIDTH, r.height()));
                         ui.set_clip_rect(r);
                         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inside));
-                        act = self.side_panel(&mut child);
+                        act = if self.tools.page == Page::Overview {
+                            self.side_panel(&mut child)
+                        } else {
+                            self.tool_page(&mut child)
+                        };
                     });
                 if let Some(a) = act {
                     self.act(&ctx, a);
@@ -1627,6 +1741,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("F5", "Scan again"),
     ("Ctrl+B", "Show or hide the side panel"),
     ("Ctrl+O", "Choose a folder"),
+    ("Ctrl+S", "Save as spreadsheet"),
     ("F1", "This list"),
 ];
 #[cfg(target_os = "macos")]
@@ -1646,6 +1761,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Cmd+R", "Scan again"),
     ("Cmd+B", "Show or hide the side panel"),
     ("Cmd+O", "Choose a folder"),
+    ("Cmd+S", "Save as spreadsheet"),
     ("Cmd+/", "This list"),
 ];
 

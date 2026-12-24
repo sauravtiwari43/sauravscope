@@ -30,6 +30,7 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns -o "$app/Contents/Resources/SauravScope.icns" "$work/SauravScope.iconset"
 python3 installer/licenses.py aarch64-apple-darwin "$app/Contents/Resources/THIRD-PARTY-LICENSES.txt"
+cp LICENSE "$app/Contents/Resources/LICENSE.txt"
 
 # "-" signs without an identity: enough to run, but macOS will still ask first.
 codesign --force --sign "${SIGN_IDENTITY:--}" --options runtime "$app"

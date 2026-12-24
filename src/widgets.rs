@@ -34,6 +34,10 @@ pub mod glyph {
     pub const KEYBOARD: &str = "\u{E765}";
     pub const CHECK: &str = "\u{E73E}";
     pub const ZOOM: &str = "\u{E8A3}";
+    pub const TOOLS: &str = "\u{E90F}";
+    pub const BROOM: &str = "\u{EA99}";
+    pub const HISTORY: &str = "\u{E81C}";
+    pub const SAVE: &str = "\u{E74E}";
 }
 
 /// One line of text, cut with an ellipsis at `width`.

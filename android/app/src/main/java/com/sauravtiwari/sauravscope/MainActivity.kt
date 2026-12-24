@@ -36,6 +36,7 @@ interface Outside {
     fun open(path: String)
     fun share(path: String)
     fun copy(text: String)
+    fun export(name: String)
 }
 
 class MainActivity : ComponentActivity(), Outside {
@@ -44,6 +45,10 @@ class MainActivity : ComponentActivity(), Outside {
         // After a second refusal Android stops asking, and only Settings can change it.
         if (!ok && !shouldShowRequestPermissionRationale(Manifest.permission.WRITE_EXTERNAL_STORAGE)) appInfo(packageName)
         model.onResume()
+    }
+
+    private val save = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri != null) model.export(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -110,6 +115,12 @@ class MainActivity : ComponentActivity(), Outside {
 
     override fun open(path: String) { lend(path, Intent.ACTION_VIEW)?.let { launch(it) } }
     override fun share(path: String) { lend(path, Intent.ACTION_SEND)?.let { launch(Intent.createChooser(it, null)) } }
+
+    override fun export(name: String) = try {
+        save.launch(name)
+    } catch (_: ActivityNotFoundException) {
+        model.notice = Notice("No app on this phone can do that.")
+    }
 
     override fun copy(text: String) {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Path", text))

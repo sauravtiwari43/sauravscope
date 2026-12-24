@@ -17,6 +17,16 @@ pub enum DriveKind {
     Optical,
 }
 
+/// Folders with a known purpose.
+#[derive(Clone, Debug, Default)]
+pub struct Places {
+    pub downloads: Option<String>,
+    /// Apps leave files here that nobody needs for long.
+    pub temp: Vec<String>,
+    /// Contents belong to the system or to apps, which need their own copies.
+    pub apps: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Drive {
     /// Like `C:\` or `/Volumes/Photos`.

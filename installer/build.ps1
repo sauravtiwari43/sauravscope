@@ -21,7 +21,7 @@ try {
     if ($LASTEXITCODE) { throw 'The installer did not build.' }
 
     $zip = "dist\SauravScope-$version-portable.zip"
-    Compress-Archive -Force -DestinationPath $zip -Path target\release\sauravscope.exe, README.md, THIRD-PARTY-LICENSES.txt
+    Compress-Archive -Force -DestinationPath $zip -Path target\release\sauravscope.exe, README.md, LICENSE, THIRD-PARTY-LICENSES.txt
     $sums = Get-Item "dist\SauravScope-Setup-$version.exe", $zip | ForEach-Object {
         '{0}  {1}' -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), $_.Name
     }

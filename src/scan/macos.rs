@@ -3,7 +3,6 @@
 use super::{Job, Shared};
 use crate::os::DATA_VOLUME;
 use crate::tree::{Batch, flag};
-use std::ffi::c_int;
 use std::os::macos::fs::MetadataExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -51,21 +50,13 @@ const DATALESS: u32 = 0x4000_0000;
 /// Hidden in Finder.
 const HIDDEN: u32 = 0x8000;
 
-unsafe extern "C" {
-    // From <sys/resource.h>.
-    fn setiopolicy_np(kind: c_int, scope: c_int, policy: c_int) -> c_int;
-}
-
 /// One per worker thread.
 pub struct Reader;
 
 impl Reader {
     pub fn new() -> Reader {
-        const VFS_MATERIALIZE_DATALESS_FILES: c_int = 3;
-        const SCOPE_THREAD: c_int = 1;
-        const OFF: c_int = 1;
         // A second guard: even by mistake, this thread cannot start a download.
-        unsafe { setiopolicy_np(VFS_MATERIALIZE_DATALESS_FILES, SCOPE_THREAD, OFF) };
+        crate::os::never_download();
         Reader
     }
 

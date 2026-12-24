@@ -72,9 +72,15 @@ The disk image is then in `dist`. Set `SIGN_IDENTITY` to sign with an Apple Deve
 - **Animated zoom and layout.** Follows the "Animation effects" setting in Windows or "Reduce motion" on a Mac, or choose Full or Reduced in Settings.
 - **Search and filters.** By name, extension, type, size, age and online-only status. The map, totals and side panel all follow the filter.
 - **Side panel.** Details of the selected item, file types (click one to filter), and the 100 largest files.
+- **Duplicate files.** Compares contents, not just names. Choose copies yourself or select all but the oldest; one copy always stays.
+- **Clean-up ideas.** Old downloads, installers, temporary files and large files unchanged for a year. Nothing is selected for you.
+- **What changed.** Compares with an earlier scan of the same place and shows where space was used or freed.
+- **Save as spreadsheet.** A CSV list of everything in the open folder, or of what matches the filter, for Excel and other apps.
 - **Space on disk or file size.** Compressed, sparse and online-only files can take far less space than their size.
 - **Recycle Bin or Trash only.** Deleting always asks first. If the item cannot go there, nothing is deleted.
 - **Dark and light themes**, following the system by default.
+
+The four tools are under the wrench button, once a scan has finished.
 
 ### Filter examples
 
@@ -111,6 +117,7 @@ Conditions combine: `type:video >1gb older:1y`.
 | F5 | Scan again |
 | Ctrl+B | Show or hide the side panel |
 | Ctrl+O | Choose a folder |
+| Ctrl+S | Save as spreadsheet |
 | F1 | List of shortcuts |
 
 On a Mac, use Cmd in place of Ctrl. These differ:
@@ -127,12 +134,14 @@ On a Mac, use Cmd in place of Ctrl. These differ:
 
 - **Links.** Junctions, symlinks and mounted drives are shown but never followed, so there are no loops and nothing is counted twice.
 - **Hard links.** A file with several names is counted once, under whichever name is found first.
-- **Online-only files.** Files are never opened during a scan, so OneDrive and iCloud download nothing. SauravScope also refuses to open or delete online-only files.
+- **Online-only files.** Files are never opened during a scan, so OneDrive and iCloud download nothing. Only the duplicate search reads contents, and it skips online-only files. SauravScope also refuses to open or delete online-only files.
 - **Folders without permission** are listed under "folders not read" in the status bar. Their contents are missing from the totals.
 
+- **Duplicates.** Files under 100 KB, hard links, and folders that belong to apps or the system are left out. Just before a copy is moved, SauravScope checks that it and a remaining copy are unchanged.
+- **Scan history.** Each finished scan saves folder sizes and files of 1 MB or more in the `history` folder next to the preferences, up to 12 per place. It never leaves the computer. Settings can turn it off or forget it.
 - **Mac startup disk.** macOS shows two volumes as one disk. Each file is counted once, and other disks are not entered.
 
-Known limits: extra data streams and the file system's own records are not counted, and files compressed with CompactOS show their uncompressed size. On a Mac, copies that share storage (APFS clones) each count in full, and snapshots are not counted.
+Known limits: extra data streams and the file system's own records are not counted, and files compressed with CompactOS show their uncompressed size. On a Mac, copies that share storage (APFS clones) each count in full, so removing one may free little, and snapshots are not counted.
 
 ## Code
 
@@ -141,9 +150,10 @@ Known limits: extra data streams and the file system's own records are not count
 | `src/scan.rs`, `src/scan/` | Parallel folder reading, with one reader per system |
 | `src/tree.rs` | Compact file tree |
 | `src/analysis.rs`, `src/filter.rs` | Filters, totals, largest files |
+| `src/dupes.rs`, `src/cleanup.rs`, `src/history.rs`, `src/export.rs` | Duplicates, clean-up ideas, earlier scans, spreadsheet |
 | `src/layout.rs` | Treemap geometry |
 | `src/map.rs` | Drawing and animation |
-| `src/app.rs`, `src/home.rs` | Window, panels, input |
+| `src/app.rs`, `src/app/`, `src/home.rs` | Window, panels, input |
 | `src/os.rs`, `src/os/` | Drives, file manager, Recycle Bin or Trash, per system |
 | `src/tour.rs` | Scripted interface checks, only with `--features tour` |
 | `installer/` | Windows setup, Mac disk image and licence collection |

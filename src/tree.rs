@@ -405,6 +405,25 @@ impl Tree {
         at
     }
 
+    /// The item at a full path, if the scan covers it. Ignores case.
+    pub fn locate(&self, path: &str) -> Option<NodeId> {
+        let split =
+            |s: &str| s.split(MAIN_SEPARATOR).filter(|p| !p.is_empty()).map(str::to_lowercase).collect::<Vec<_>>();
+        let (root, path) = (split(self.name(ROOT)), split(path));
+        let mut at = ROOT;
+        for name in path.strip_prefix(root.as_slice())? {
+            let found = |c: &NodeId| !self.nodes[*c].has(flag::REMOVED) && self.name(*c).to_lowercase() == *name;
+            at = self.nodes[at].children().find(found)?;
+        }
+        Some(at)
+    }
+
+    /// Whether an item is in the folder at `path`, or is that folder.
+    pub fn is_path_within(&self, id: NodeId, path: &str) -> bool {
+        let norm = |s: &str| s.trim_end_matches(MAIN_SEPARATOR).to_lowercase() + std::path::MAIN_SEPARATOR_STR;
+        norm(&self.path(id)).starts_with(&norm(path))
+    }
+
     /// Whether `id` or anything inside it has any of `flags`.
     pub fn any_inside(&self, id: NodeId, flags: u16) -> bool {
         let mut stack = vec![id];

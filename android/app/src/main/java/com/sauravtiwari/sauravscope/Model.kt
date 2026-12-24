@@ -2,6 +2,7 @@ package com.sauravtiwari.sauravscope
 
 import android.app.Application
 import android.media.MediaScannerConnection
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -22,7 +23,8 @@ import java.io.IOException
 import kotlin.concurrent.thread
 
 enum class Theme { SYSTEM, LIGHT, DARK }
-enum class Tab { MAP, LARGEST, TYPES }
+enum class Tab { MAP, LARGEST, TYPES, TOOLS }
+enum class Tool(val title: String) { DUPLICATES("Duplicate files"), CLEANUP("Clean-up ideas"), CHANGES("What changed") }
 
 /** Something to scan: a whole volume or one folder on it. */
 class Place(val name: String, val dir: File, val volume: Volume) {
@@ -33,6 +35,10 @@ class Place(val name: String, val dir: File, val volume: Volume) {
 class Session(val place: Place, val tree: Tree, val scanner: Scanner, val filesNode: Int, val appsNode: Int?) {
     val appSizes = java.util.concurrent.ConcurrentHashMap<String, AppSize>()
     @Volatile var done = false
+    /** When this scan went into the history. */
+    var saved: Int? = null
+    /** With and without apps are different maps, so their histories are separate. */
+    val historyKey get() = place.dir.path + if (appsNode != null) "+apps" else ""
 }
 
 class BinRow(val bin: Bin, val item: Bin.Item, val bytes: Long)
@@ -61,6 +67,22 @@ class Model(app: Application) : AndroidViewModel(app) {
 
     var theme by mutableStateOf(Theme.entries.getOrElse(prefs.getInt("theme", 0)) { Theme.SYSTEM }); private set
     var metric by mutableStateOf(Metric.entries.getOrElse(prefs.getInt("metric", 0)) { Metric.ON_DISK }); private set
+
+    var tool by mutableStateOf<Tool?>(null); private set
+    var ticked by mutableStateOf(emptySet<Int>())
+    var moving by mutableStateOf(false); private set
+    /** Grows when items leave or return, so lists know to refresh. */
+    var changedAt by mutableIntStateOf(0); private set
+    var search by mutableStateOf<DuplicateSearch?>(null); private set
+    var searched by mutableStateOf(""); private set
+    var duplicates by mutableStateOf<Duplicates?>(null); private set
+    var ideas by mutableStateOf<List<Suggestion>?>(null); private set
+    var pastTimes by mutableStateOf(emptyList<Int>()); private set
+    var pastTime by mutableStateOf<Int?>(null); private set
+    var changes by mutableStateOf<Changes?>(null); private set
+    var pastMissing by mutableStateOf(false); private set
+    var remember by mutableStateOf(prefs.getBoolean("history", true)); private set
+    private val history = History(File(app.filesDir, "history"))
 
     private var area = Box(0f, 0f, 0f, 0f)
     private var density = 1f
@@ -130,6 +152,7 @@ class Model(app: Application) : AndroidViewModel(app) {
                 delay(350)
             }
             scanning = false
+            saveScan(s)
         }
     }
 
@@ -164,6 +187,9 @@ class Model(app: Application) : AndroidViewModel(app) {
         analysis = null
         view = ROOT
         selected = null
+        closeTool()
+        duplicates = null
+        ideas = null
         if (!keepFilter) { query = ""; filter = Filter.NONE; tab = Tab.MAP }
     }
 
@@ -197,6 +223,198 @@ class Model(app: Application) : AndroidViewModel(app) {
         if (view == ROOT) return false
         go(t.read { t.parent[view] })
         return true
+    }
+
+    // ---- tools ----
+
+    fun useHistory(on: Boolean) {
+        remember = on
+        prefs.edit().putBoolean("history", on).apply()
+        session?.let { if (!scanning) saveScan(it) }
+    }
+
+    fun forgetScans() {
+        history.clear()
+        pastTimes = emptyList()
+        changes = null
+        notice = Notice("Earlier scans forgotten")
+        // The scan on screen is then remembered afresh.
+        session?.let { it.saved = null; if (!scanning) saveScan(it) }
+    }
+
+    private fun saveScan(s: Session) {
+        if (!remember || s.scanner.cancelled || s.saved != null) return
+        val now = now()
+        s.saved = now
+        // Losing a record is not worth interrupting anyone.
+        viewModelScope.launch(Dispatchers.IO) { try { history.save(s.historyKey, s.tree, now) } catch (_: IOException) { } }
+    }
+
+    fun openTool(t: Tool) {
+        val s = session ?: return
+        tool = t
+        ticked = emptySet()
+        when (t) {
+            Tool.DUPLICATES -> if (duplicates == null) findDuplicates()
+            Tool.CLEANUP -> viewModelScope.launch {
+                val m = metric
+                val found = withContext(Dispatchers.Default) {
+                    suggest(s.tree, s.filesNode, s.place.volume.dir.path + "/Download", m, now(), ::canBin)
+                }
+                if (s === session) ideas = found
+            }
+            Tool.CHANGES -> {
+                pastTimes = history.times(s.historyKey) - setOfNotNull(s.saved)
+                changes = null
+                val time = pastTime?.takeIf { it in pastTimes } ?: pastTimes.firstOrNull()
+                if (time != null) compareWith(time)
+            }
+        }
+    }
+
+    fun closeTool() {
+        tool = null
+        ticked = emptySet()
+        search?.cancel()
+        search = null
+    }
+
+    fun tick(i: Int) { ticked = if (i in ticked) ticked - i else ticked + i }
+
+    /** Where an item is, below the scanned place. */
+    fun placeOf(i: Int): String {
+        val s = session ?: return ""
+        return s.tree.read { s.tree.path(i) }.removePrefix(s.place.dir.path + "/")
+    }
+
+    /** Shows an item in the map. */
+    fun reveal(i: Int) {
+        val t = session?.tree ?: return
+        if (t.read { t.isRemoved(i) }) return
+        closeTool()
+        tab = Tab.MAP
+        go(t.read { t.parent[i] })
+        selected = i
+    }
+
+    fun findDuplicates() {
+        val s = session ?: return
+        search?.cancel()
+        duplicates = null
+        ticked = emptySet()
+        searched = s.tree.read { s.tree.name(view) }
+        val run = DuplicateSearch(s.tree, view)
+        search = run
+        viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) { run.run() }
+            if (search === run) { duplicates = found; search = null }
+        }
+    }
+
+    fun compareWith(time: Int) {
+        val s = session ?: return
+        pastTime = time
+        val v = view; val m = metric
+        viewModelScope.launch {
+            val past = withContext(Dispatchers.IO) { history.load(s.historyKey, time) }
+            val found = past?.let { withContext(Dispatchers.Default) { compare(s.tree, v, it, m) } }
+            if (s !== session || pastTime != time) return@launch
+            changes = found
+            pastMissing = past != null && found == null
+            if (past == null) {
+                pastTimes = pastTimes - time
+                notice = Notice("That earlier scan could not be read.")
+            }
+        }
+    }
+
+    fun exportName(): String {
+        val t = session?.tree ?: return "SauravScope.csv"
+        return "SauravScope " + t.read { t.name(view) }.replace(Regex("""[\\/:*?"<>|]"""), "") + ".csv"
+    }
+
+    fun export(to: Uri) {
+        val s = session ?: return
+        val v = view; val f = filter; val m = metric
+        viewModelScope.launch {
+            notice = try {
+                val rows = withContext(Dispatchers.IO) {
+                    val weights = if (f.isEmpty) null else analyse(s.tree, f, v, m, now()).weights
+                    val out = getApplication<Application>().contentResolver.openOutputStream(to, "wt") ?: throw IOException("It could not be opened.")
+                    out.bufferedWriter().use { writeCsv(s.tree, v, m, weights, it) }
+                }
+                Notice("Saved ${plural(rows, "row", "rows")}")
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Notice("The spreadsheet was not saved. ${e.message}")
+            }
+        }
+    }
+
+    /** Whether a file still has the size and time the scan saw. */
+    private fun unchanged(s: Session, i: Int): Boolean {
+        val (path, size, time) = s.tree.read { Triple(s.tree.path(i), s.tree.size[i], s.tree.mtime[i]) }
+        val f = File(path)
+        return f.isFile && f.length() == size && (f.lastModified() / 1000).toInt() == time
+    }
+
+    /** Moves the chosen items to the bin. Each is looked at once more first. */
+    fun moveTicked() {
+        val s = session ?: return
+        val t = s.tree
+        val nodes = ticked.toList()
+        val groups = if (tool == Tool.DUPLICATES) duplicates?.groups.orEmpty() else null
+        val bin = Bin(s.place.volume.dir)
+        moving = true
+        viewModelScope.launch {
+            val moved = ArrayList<Pair<Int, Bin.Item>>()
+            val failed = ArrayList<String>()
+            withContext(Dispatchers.IO) {
+                for (i in nodes) {
+                    val (path, name, dir) = t.read { Triple(t.path(i), t.name(i), t.isDir(i)) }
+                    try {
+                        if (!dir && !unchanged(s, i)) throw IOException("It changed since the scan.")
+                        val copies = groups?.let { g -> g.firstOrNull { i in it.files }?.files.orEmpty() }
+                        if (copies != null && copies.none { it !in nodes && !t.read { t.isRemoved(it) } && unchanged(s, it) })
+                            throw IOException("Its other copy changed or is gone.")
+                        moved += i to bin.put(File(path))
+                        t.write { t.remove(i) }
+                        rescanMedia(File(path))
+                    } catch (e: IOException) {
+                        failed += "“$name”: ${e.message}"
+                    }
+                }
+            }
+            moving = false
+            ticked = emptySet()
+            selected = null
+            // The open folder may have gone with the rest.
+            while (s === session && view != ROOT && t.read { t.isRemoved(view) }) view = t.read { t.parent[view] }
+            val text = "Moved ${plural(moved.size, "item", "items")} to the bin" + if (failed.isEmpty()) "" else ". ${failed.size} not moved. ${failed[0]}"
+            notice = Notice(text, if (moved.isEmpty()) null else { { putBack(s, bin, moved) } })
+            refresh()
+        }
+    }
+
+    private fun putBack(s: Session, bin: Bin, items: List<Pair<Int, Bin.Item>>) = viewModelScope.launch {
+        var failed = 0
+        withContext(Dispatchers.IO) {
+            for ((node, item) in items) try {
+                val back = bin.restore(item)
+                rescanMedia(back)
+                if (back == item.origin) s.tree.write { s.tree.putBack(node) }
+            } catch (_: IOException) {
+                failed++
+            }
+        }
+        notice = Notice(if (failed == 0) "Put ${plural(items.size, "item", "items")} back" else "$failed could not be put back. They are still in the bin.")
+        refresh()
+    }.let { }
+
+    private fun refresh() {
+        changedAt++
+        wake.trySend(Unit)
+        loadBin()
     }
 
     // ---- bin ----

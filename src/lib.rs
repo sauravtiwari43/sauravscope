@@ -1,7 +1,11 @@
 pub mod analysis;
 pub mod category;
+pub mod cleanup;
+pub mod dupes;
+pub mod export;
 pub mod filter;
 pub mod format;
+pub mod history;
 pub mod layout;
 pub mod os;
 pub mod scan;

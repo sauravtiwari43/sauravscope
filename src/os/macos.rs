@@ -1,10 +1,10 @@
 //! macOS integration: volumes, Finder, Trash, motion setting.
 
-use super::{Drive, DriveKind};
+use super::{Drive, DriveKind, Places};
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSFileManager, NSString, NSURL};
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -30,6 +30,54 @@ pub fn settings_dir() -> Option<PathBuf> {
 
 fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute())
+}
+
+pub fn places() -> Places {
+    let mut p = Places {
+        apps: ["/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/opt", "/private", "/cores"]
+            .map(str::to_owned)
+            .to_vec(),
+        ..Default::default()
+    };
+    if let Some(h) = home() {
+        let at = |s: &str| h.join(s).to_string_lossy().into_owned();
+        p.downloads = Some(at("Downloads"));
+        p.temp = vec![at("Library/Caches"), at("Library/Logs")];
+        p.apps.extend([at("Library"), at("Applications")]);
+    }
+    p
+}
+
+/// Folders where files share storage under several names, so only their total is
+/// the same from one scan to the next.
+pub fn shared_storage() -> Vec<String> {
+    vec!["/System".to_owned()]
+}
+
+unsafe extern "C" {
+    // From <sys/resource.h>.
+    fn setiopolicy_np(kind: c_int, scope: c_int, policy: c_int) -> c_int;
+}
+
+/// From now on, this thread gets an error instead of a download when it touches
+/// a file whose contents are in iCloud.
+pub fn never_download() {
+    const VFS_MATERIALIZE_DATALESS_FILES: c_int = 3;
+    const SCOPE_THREAD: c_int = 1;
+    const OFF: c_int = 1;
+    unsafe { setiopolicy_np(VFS_MATERIALIZE_DATALESS_FILES, SCOPE_THREAD, OFF) };
+}
+
+/// Opens a file for reading, but never fetches one from the cloud.
+pub fn open_local(path: &str) -> std::io::Result<std::fs::File> {
+    use std::os::macos::fs::MetadataExt;
+    const SF_DATALESS: u32 = 0x4000_0000;
+    let m = std::fs::symlink_metadata(path)?;
+    // Opening anything but a plain file, such as a pipe, could wait forever.
+    if !m.is_file() || m.st_flags() & SF_DATALESS != 0 {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    std::fs::File::open(path)
 }
 
 fn text(chars: &[c_char]) -> String {
@@ -201,6 +249,17 @@ pub fn protected(path: &str) -> Option<&'static str> {
 /// Moves one item to the Trash, or fails without deleting anything.
 pub fn recycle(path: String, done: impl FnOnce(Result<(), String>) + Send + 'static) {
     std::thread::spawn(move || done(trash(&path).map(|_| ())));
+}
+
+/// Moves items one after another. `ready` has the last word on each.
+pub fn recycle_all(
+    paths: Vec<String>,
+    ready: impl Fn(usize) -> Result<(), String> + Send + 'static,
+    done: impl FnOnce(Vec<Result<(), String>>) + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        done(paths.iter().enumerate().map(|(i, p)| ready(i).and_then(|_| trash(p)).map(|_| ())).collect());
+    });
 }
 
 /// Like [`recycle`], but waits and returns where the item went, if macOS says.
