@@ -1,0 +1,5 @@
+<resources>
+    <style name="App" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#eceef1</item>
+    </style>
+</resources>

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Builds SauravScope.app for Apple and Intel Macs and a disk image into dist/.
+# Builds SauravScope.app for Apple and Intel Macs, then a disk image and a
+# portable zip into dist/.
 # Needs a Mac with Rust, Python 3 and Xcode's command line tools.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -38,4 +39,7 @@ ln -s /Applications "$work/image/Applications"
 dmg="dist/SauravScope-$version-macos.dmg"
 hdiutil create -volname SauravScope -srcfolder "$work/image" -fs HFS+ -format UDZO -ov "$dmg"
 hdiutil verify "$dmg"
-(cd dist && shasum -a 256 "$(basename "$dmg")" > SHA256SUMS-macos.txt && cat SHA256SUMS-macos.txt)
+zip="dist/SauravScope-$version-macos-portable.zip"
+rm -f "$zip"
+ditto -c -k --keepParent "$app" "$zip"
+(cd dist && shasum -a 256 "$(basename "$dmg")" "$(basename "$zip")" > SHA256SUMS-macos.txt && cat SHA256SUMS-macos.txt)

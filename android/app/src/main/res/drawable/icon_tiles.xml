@@ -1,0 +1,12 @@
+<!-- A small treemap in the shape of an S. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#338ced" android:pathData="M34.49,29.0h39.02a2.4,2.4 0 0 1 2.4,2.4v3.63a2.4,2.4 0 0 1 -2.4,2.4h-39.02a2.4,2.4 0 0 1 -2.4,-2.4v-3.63a2.4,2.4 0 0 1 2.4,-2.4z" />
+    <path android:fillColor="#00a888" android:pathData="M34.49,39.39h8.68a2.4,2.4 0 0 1 2.4,2.4v3.63a2.4,2.4 0 0 1 -2.4,2.4h-8.68a2.4,2.4 0 0 1 -2.4,-2.4v-3.63a2.4,2.4 0 0 1 2.4,-2.4z" />
+    <path android:fillColor="#efefef" android:pathData="M34.49,49.79h39.02a2.4,2.4 0 0 1 2.4,2.4v3.63a2.4,2.4 0 0 1 -2.4,2.4h-39.02a2.4,2.4 0 0 1 -2.4,-2.4v-3.63a2.4,2.4 0 0 1 2.4,-2.4z" />
+    <path android:fillColor="#d28e05" android:pathData="M64.83,60.18h8.68a2.4,2.4 0 0 1 2.4,2.4v3.63a2.4,2.4 0 0 1 -2.4,2.4h-8.68a2.4,2.4 0 0 1 -2.4,-2.4v-3.63a2.4,2.4 0 0 1 2.4,-2.4z" />
+    <path android:fillColor="#e76624" android:pathData="M34.49,70.57h39.02a2.4,2.4 0 0 1 2.4,2.4v3.63a2.4,2.4 0 0 1 -2.4,2.4h-39.02a2.4,2.4 0 0 1 -2.4,-2.4v-3.63a2.4,2.4 0 0 1 2.4,-2.4z" />
+</vector>

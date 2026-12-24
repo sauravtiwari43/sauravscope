@@ -1,6 +1,18 @@
 # SauravScope
 
-A live map of what fills your disk, for Windows 10 and 11 and for Macs with macOS 11 or later. Pick a drive or folder and watch blocks appear as it is scanned: the bigger the block, the more space it takes.
+A live map of what fills your disk, for Windows 10 and 11, Macs with macOS 11 or later, and Android 8 or later. Pick a drive or folder and watch blocks appear as it is scanned: the bigger the block, the more space it takes.
+
+## Download
+
+Get the latest files from the [Releases page](https://github.com/sauravtiwari43/sauravscope/releases/latest):
+
+| System | Install | Portable |
+| --- | --- | --- |
+| Windows | `SauravScope-Setup-<version>.exe` | `SauravScope-<version>-portable.zip` |
+| Mac | `SauravScope-<version>-macos.dmg` | `SauravScope-<version>-macos-portable.zip` |
+| Android | `SauravScope-<version>.apk` | |
+
+The Android app has its own code and guide in [`android/`](android/README.md). The rest of this page is about Windows and the Mac.
 
 ## Install on Windows
 
@@ -18,7 +30,7 @@ sauravscope.exe "D:\Photos"
 
 ## Install on a Mac
 
-Open `SauravScope-<version>-macos.dmg` and drag SauravScope to Applications. The same app runs on Apple and Intel Macs.
+Open `SauravScope-<version>-macos.dmg` and drag SauravScope to Applications. The same app runs on Apple and Intel Macs. The portable zip holds the same app; unpack it and run it from any folder.
 
 The app is not notarised by Apple, so macOS blocks it the first time. Try to open it once, then go to System Settings, Privacy & Security, and choose Open Anyway.
 
