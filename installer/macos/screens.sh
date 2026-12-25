@@ -79,17 +79,17 @@ if [ -x "$app" ]; then
   kill $window || true
   "$app" --background & quiet=$!
   sleep 6
-  if kill -0 $quiet; then echo "CHECK menu bar copy runs: yes"; else echo "CHECK menu bar copy runs: NO"; fi
+  if kill -0 $quiet; then echo "::notice title=Mac check::menu bar copy runs: yes"; else echo "::notice title=Mac check::menu bar copy runs: NO"; fi
   screencapture -x "$out/real-menu-bar.png" || true
   "$app" --stop
   sleep 3
-  if kill -0 $quiet 2> /dev/null; then echo "CHECK it ends when asked: NO"; kill $quiet; else echo "CHECK it ends when asked: yes"; fi
+  if kill -0 $quiet 2> /dev/null; then echo "::notice title=Mac check::it ends when asked: NO"; kill $quiet; else echo "::notice title=Mac check::it ends when asked: yes"; fi
   "$app" --search trip & finder=$!
   sleep 5
   screencapture -x "$out/real-search.png" || true
   "$app" --search
   sleep 2
-  if kill -0 $finder 2> /dev/null; then echo "CHECK shortcut again closes search: NO"; kill $finder; else echo "CHECK shortcut again closes search: yes"; fi
+  if kill -0 $finder 2> /dev/null; then echo "::notice title=Mac check::shortcut again closes search: NO"; kill $finder; else echo "::notice title=Mac check::shortcut again closes search: yes"; fi
 fi
 python3 - "$out" <<'END'
 import struct, sys, zlib

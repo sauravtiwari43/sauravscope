@@ -260,7 +260,8 @@ unsafe extern "C" {
 struct Own(Ref);
 impl Own {
     fn new(r: Ref) -> Option<Own> {
-        (!r.is_null()).then_some(Own(r))
+        // Not `then_some`: that would make, and so release, an empty one.
+        (!r.is_null()).then(|| Own(r))
     }
 }
 impl Drop for Own {
